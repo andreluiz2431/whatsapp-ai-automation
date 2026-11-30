@@ -74,8 +74,38 @@ settingsRouter.put('/', async (req, res) => {
       businessHoursScheduleJson,
       offHoursAction,
       offHoursMessage,
+      offHoursTemplatesJson,
       offHoursCooldownMin,
     } = req.body;
+
+    let cleanOffHoursTemplatesJson: string | undefined;
+    if (offHoursTemplatesJson !== undefined) {
+      try {
+        const parsed =
+          typeof offHoursTemplatesJson === 'string'
+            ? JSON.parse(offHoursTemplatesJson)
+            : offHoursTemplatesJson;
+        if (Array.isArray(parsed)) {
+          const sanitized = parsed
+            .filter(
+              (t): t is { id?: string; name?: string; text?: string } =>
+                Boolean(t && typeof t === 'object')
+            )
+            .map((t, idx) => ({
+              id:
+                String(t.id || '').trim().slice(0, 60) ||
+                `tpl-${Date.now()}-${idx}`,
+              name: String(t.name || '').trim().slice(0, 60),
+              text: String(t.text || '').trim().slice(0, 2000),
+            }))
+            .filter((t) => t.name.length > 0 && t.text.length > 0)
+            .slice(0, 30);
+          cleanOffHoursTemplatesJson = JSON.stringify(sanitized);
+        }
+      } catch {
+        // ignora JSON inválido mantendo o anterior
+      }
+    }
 
     const isAdmin = isUserAdmin(req.user!);
     const allowVision = isAdmin || req.user!.permissions.vision;
@@ -199,6 +229,9 @@ settingsRouter.put('/', async (req, res) => {
           : {}),
         ...(offHoursMessage !== undefined
           ? { offHoursMessage: String(offHoursMessage).trim() }
+          : {}),
+        ...(cleanOffHoursTemplatesJson !== undefined
+          ? { offHoursTemplatesJson: cleanOffHoursTemplatesJson }
           : {}),
         ...(offHoursCooldownMin !== undefined
           ? {

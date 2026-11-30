@@ -16,6 +16,7 @@ import {
   Sun,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import {
@@ -30,6 +31,7 @@ import {
   AppSettings,
   AuthUser,
   BusinessHoursStatus,
+  OffHoursTemplate,
   WeeklyBusinessHours,
 } from '../types';
 
@@ -77,6 +79,33 @@ const OFF_HOURS_TEMPLATES = [
   },
 ];
 
+function parseOffHoursTemplatesSafe(raw?: string | null): OffHoursTemplate[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (t): t is OffHoursTemplate =>
+          Boolean(
+            t &&
+              typeof t === 'object' &&
+              typeof t.name === 'string' &&
+              typeof t.text === 'string' &&
+              t.name.trim() &&
+              t.text.trim()
+          )
+      )
+      .map((t, idx) => ({
+        id: t.id || `tpl-${idx}`,
+        name: t.name.trim(),
+        text: t.text.trim(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
 function parseScheduleSafe(raw?: string | null): WeeklyBusinessHours {
   if (!raw) return structuredClone(DEFAULT_SCHEDULE);
   try {
@@ -112,6 +141,12 @@ export function SettingsPage({ user }: Props) {
   const [schedule, setSchedule] = useState<WeeklyBusinessHours>(() =>
     structuredClone(DEFAULT_SCHEDULE)
   );
+  const [customTemplates, setCustomTemplates] = useState<OffHoursTemplate[]>(
+    []
+  );
+  const [newTemplateName, setNewTemplateName] = useState('');
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
   const [geminiModels, setGeminiModels] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
@@ -147,6 +182,9 @@ export function SettingsPage({ user }: Props) {
       setAiHealth(data.aiHealth);
       setBusinessHoursStatus(data.businessHoursStatus || null);
       setSchedule(parseScheduleSafe(data.settings.businessHoursScheduleJson));
+      setCustomTemplates(
+        parseOffHoursTemplatesSafe(data.settings.offHoursTemplatesJson)
+      );
     } catch {
       // ignora
     }
@@ -166,11 +204,15 @@ export function SettingsPage({ user }: Props) {
     void loadGeminiModels();
   }, []);
 
-  const persistSettings = async (): Promise<boolean> => {
+  const persistSettings = async (
+    overrideTemplates?: OffHoursTemplate[]
+  ): Promise<boolean> => {
     if (!settings) return false;
+    const templatesToSave = overrideTemplates ?? customTemplates;
     const payload: AppSettings = {
       ...settings,
       businessHoursScheduleJson: JSON.stringify(schedule),
+      offHoursTemplatesJson: JSON.stringify(templatesToSave),
     };
     const res = await api.put<{
       settings: AppSettings;
@@ -181,8 +223,73 @@ export function SettingsPage({ user }: Props) {
     setAiHealth(res.aiHealth);
     setBusinessHoursStatus(res.businessHoursStatus || null);
     setSchedule(parseScheduleSafe(res.settings.businessHoursScheduleJson));
+    setCustomTemplates(
+      parseOffHoursTemplatesSafe(res.settings.offHoursTemplatesJson)
+    );
     void loadGeminiModels();
     return true;
+  };
+
+  const handleSaveCustomTemplate = async () => {
+    if (!settings) return;
+    const cleanName = newTemplateName.trim();
+    const cleanText = (settings.offHoursMessage || '').trim();
+    if (!cleanName) {
+      alert('Informe um nome para salvar o modelo personalizado.');
+      return;
+    }
+    if (!cleanText) {
+      alert('Escreva o texto da mensagem antes de salvar o modelo.');
+      return;
+    }
+
+    setSavingTemplate(true);
+    setTemplateNotice(null);
+    try {
+      const existingIdx = customTemplates.findIndex(
+        (t) => t.name.toLowerCase() === cleanName.toLowerCase()
+      );
+      const nextList: OffHoursTemplate[] =
+        existingIdx >= 0
+          ? customTemplates.map((t, i) =>
+              i === existingIdx ? { ...t, name: cleanName, text: cleanText } : t
+            )
+          : [
+              ...customTemplates,
+              {
+                id: `tpl-${Date.now()}`,
+                name: cleanName,
+                text: cleanText,
+              },
+            ];
+      await persistSettings(nextList);
+      setNewTemplateName('');
+      setTemplateNotice(
+        existingIdx >= 0
+          ? `Modelo "${cleanName}" atualizado na sua conta!`
+          : `Modelo "${cleanName}" salvo na sua conta!`
+      );
+      setTimeout(() => setTemplateNotice(null), 3500);
+    } catch (err) {
+      alert(
+        err instanceof Error ? err.message : 'Erro ao salvar modelo personalizado.'
+      );
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleDeleteCustomTemplate = async (tpl: OffHoursTemplate) => {
+    if (!confirm(`Excluir seu modelo salvo "${tpl.name}"?`)) return;
+    setSavingTemplate(true);
+    try {
+      const nextList = customTemplates.filter((t) => t.id !== tpl.id);
+      await persistSettings(nextList);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Erro ao excluir modelo.');
+    } finally {
+      setSavingTemplate(false);
+    }
   };
 
   const applySchedulePreset = (preset: 'commercial' | 'lunch' | 'saturday') => {
@@ -1180,6 +1287,57 @@ export function SettingsPage({ user }: Props) {
                       </div>
                     </div>
 
+                    {/* Modelos personalizados salvos pelo usuário */}
+                    {customTemplates.length > 0 && (
+                      <div className="space-y-1.5 rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
+                        <p className="text-[11px] font-semibold text-slate-300">
+                          Meus Modelos Salvos ({customTemplates.length}):
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {customTemplates.map((tpl) => {
+                            const isCurrent =
+                              (settings.offHoursMessage || '').trim() ===
+                              tpl.text.trim();
+                            return (
+                              <span
+                                key={tpl.id}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                                  isCurrent
+                                    ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200'
+                                    : 'border-violet-500/35 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  title={tpl.text}
+                                  onClick={() => {
+                                    setSettings({
+                                      ...settings,
+                                      offHoursMessage: tpl.text,
+                                    });
+                                    setNewTemplateName(tpl.name);
+                                  }}
+                                >
+                                  {tpl.name}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingTemplate}
+                                  onClick={() =>
+                                    void handleDeleteCustomTemplate(tpl)
+                                  }
+                                  title={`Excluir modelo "${tpl.name}"`}
+                                  className="ml-0.5 text-slate-400 hover:text-rose-400"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
                     <textarea
                       rows={3}
                       value={settings.offHoursMessage || ''}
@@ -1192,6 +1350,36 @@ export function SettingsPage({ user }: Props) {
                       placeholder="Ex: Olá {{primeiro_nome}}! Nosso horário é de Seg a Sex das 08h às 18h. Em caso de urgência, contate nosso NOC em..."
                       className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs text-white"
                     />
+
+                    {/* Salvar texto atual como modelo personalizado */}
+                    <div className="flex flex-col gap-2 rounded-xl border border-slate-800/80 bg-slate-900/50 p-3 sm:flex-row sm:items-center">
+                      <input
+                        value={newTemplateName}
+                        onChange={(e) => setNewTemplateName(e.target.value)}
+                        placeholder="Nome do seu modelo personalizado (ex: Feriado, Plantão Fim de Semana)"
+                        className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={
+                          savingTemplate ||
+                          !newTemplateName.trim() ||
+                          !(settings.offHoursMessage || '').trim()
+                        }
+                        onClick={() => void handleSaveCustomTemplate()}
+                        className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-40"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        {savingTemplate
+                          ? 'Salvando...'
+                          : 'Salvar como Meu Modelo'}
+                      </button>
+                    </div>
+                    {templateNotice && (
+                      <p className="text-[11px] font-semibold text-emerald-400">
+                        ✓ {templateNotice}
+                      </p>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-3">
                       <label className="text-xs text-slate-400">

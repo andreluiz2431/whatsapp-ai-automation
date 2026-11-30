@@ -343,6 +343,12 @@ export interface BusinessHoursStatus {
   summary: string;
 }
 
+export interface OffHoursTemplate {
+  id: string;
+  name: string;
+  text: string;
+}
+
 export interface AppSettings {
   id: string;
   userId?: string;
@@ -376,5 +382,6 @@ export interface AppSettings {
   businessHoursScheduleJson: string;
   offHoursAction: OffHoursAction;
   offHoursMessage: string;
+  offHoursTemplatesJson?: string;
   offHoursCooldownMin: number;
 }
