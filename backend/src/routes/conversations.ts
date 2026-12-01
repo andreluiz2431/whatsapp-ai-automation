@@ -298,6 +298,61 @@ conversationsRouter.post('/reply-queue/clear', (req, res) => {
   res.json({ items });
 });
 
+conversationsRouter.post('/reply-queue/retry-failed', async (req, res) => {
+  try {
+    const userId = req.user!.id;
+    const items = await whatsappManager
+      .getSession(userId)
+      .retryAllFailedReplyQueue();
+    res.json({ items });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao reprocessar falhas da fila.',
+    });
+  }
+});
+
+conversationsRouter.post(
+  '/reply-queue/:conversationId/retry',
+  async (req, res) => {
+    try {
+      const userId = req.user!.id;
+      const items = await whatsappManager
+        .getSession(userId)
+        .retryReplyQueueItem(req.params.conversationId);
+      res.json({ items });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao reprocessar item da fila.',
+      });
+    }
+  }
+);
+
+conversationsRouter.post(
+  '/reply-queue/:conversationId/cancel',
+  async (req, res) => {
+    try {
+      const userId = req.user!.id;
+      const items = await whatsappManager
+        .getSession(userId)
+        .cancelReplyQueueItem(req.params.conversationId);
+      res.json({ items });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : 'Erro ao cancelar item da fila.',
+      });
+    }
+  }
+);
+
 conversationsRouter.post('/:id/resolve-attention', async (req, res) => {
   try {
     const userId = req.user!.id;

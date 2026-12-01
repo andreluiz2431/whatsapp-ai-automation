@@ -399,6 +399,7 @@ class UserWhatsAppSession {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private campaignRunning = false;
   private pendingAiTimers = new Map<string, NodeJS.Timeout>();
+  private replyGeneration = new Map<string, number>();
   private replyQueue = new Map<string, AiReplyQueueItem>();
   private lastOffHoursNoticeAt = new Map<string, number>();
   private msgRetryCounterCache = new MemoryCacheStore(15 * 60 * 1000, 1000);
@@ -525,6 +526,111 @@ class UserWhatsAppSession {
       }
     }
     emitUserEvent(this.userId, 'ai:reply-queue', this.getReplyQueue());
+  }
+
+  private bumpReplyGeneration(conversationId: string): number {
+    const next = (this.replyGeneration.get(conversationId) || 0) + 1;
+    this.replyGeneration.set(conversationId, next);
+    return next;
+  }
+
+  private isReplyRunActive(conversationId: string, gen: number): boolean {
+    return this.replyGeneration.get(conversationId) === gen;
+  }
+
+  public async cancelReplyQueueItem(
+    conversationId: string
+  ): Promise<AiReplyQueueItem[]> {
+    const existingTimer = this.pendingAiTimers.get(conversationId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.pendingAiTimers.delete(conversationId);
+    }
+
+    // Invalida qualquer geração/envio em andamento para esta conversa
+    this.bumpReplyGeneration(conversationId);
+
+    const existingItem = this.replyQueue.get(conversationId);
+    const wasActive =
+      existingItem &&
+      (existingItem.status === 'RECEIVED_QUEUED' ||
+        existingItem.status === 'PROCESSING' ||
+        existingItem.status === 'RESPONDING');
+
+    this.replyQueue.delete(conversationId);
+    const list = this.getReplyQueue();
+    emitUserEvent(this.userId, 'ai:reply-queue', list);
+
+    if (wasActive && existingItem) {
+      await logActivity(
+        this.userId,
+        'AI',
+        `Processamento da IA cancelado manualmente para ${existingItem.contactName}.`,
+        'WARN'
+      );
+    }
+
+    return list;
+  }
+
+  public async retryReplyQueueItem(
+    conversationId: string
+  ): Promise<AiReplyQueueItem[]> {
+    const conv = await prisma.conversation.findFirst({
+      where: { id: conversationId, userId: this.userId },
+      include: { contact: true },
+    });
+    if (!conv) {
+      throw new Error('Conversa não encontrada para reprocessamento.');
+    }
+
+    const existingTimer = this.pendingAiTimers.get(conversationId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.pendingAiTimers.delete(conversationId);
+    }
+
+    const contactLabel = conv.contact.name || conv.contact.phone;
+    const prevItem = this.replyQueue.get(conversationId);
+    const preview =
+      prevItem?.lastIncomingPreview ||
+      conv.lastMessagePreview ||
+      'Reprocessamento manual';
+
+    this.setReplyQueueItem({
+      conversationId,
+      contactName: contactLabel,
+      contactPhone: conv.contact.phone,
+      lastIncomingPreview: preview,
+      status: 'PROCESSING',
+      detail: 'Reprocessando resposta da IA...',
+      updatedAt: new Date().toISOString(),
+    });
+
+    void this.triggerAiReplyNow(conversationId).catch((err) => {
+      console.error(
+        `[WhatsApp][AI] Falha no reprocessamento de ${contactLabel}:`,
+        err instanceof Error ? err.message : err
+      );
+    });
+
+    return this.getReplyQueue();
+  }
+
+  public async retryAllFailedReplyQueue(): Promise<AiReplyQueueItem[]> {
+    const failedIds = Array.from(this.replyQueue.values())
+      .filter((i) => i.status === 'FAILED')
+      .map((i) => i.conversationId);
+
+    for (const convId of failedIds) {
+      try {
+        await this.retryReplyQueueItem(convId);
+      } catch {
+        // segue para o próximo
+      }
+    }
+
+    return this.getReplyQueue();
   }
 
   private removeReplyQueueItem(conversationId: string): void {
@@ -881,8 +987,12 @@ class UserWhatsAppSession {
   public async simulateTypingAndSend(
     jid: string,
     text: string,
-    simulateTyping = true
+    simulateTyping = true,
+    shouldCancel?: () => boolean
   ): Promise<string | null> {
+    if (shouldCancel?.()) {
+      throw new Error('REPLY_CANCELLED');
+    }
     if (!this.sock || this.status !== 'CONNECTED') {
       throw new Error('WhatsApp não está conectado.');
     }
@@ -898,14 +1008,31 @@ class UserWhatsAppSession {
           sleep(2000),
         ]);
         const typingMs = randomInt(3000, 7000);
-        await sleep(typingMs);
+        const deadline = Date.now() + typingMs;
+        while (Date.now() < deadline) {
+          if (shouldCancel?.()) {
+            await Promise.race([
+              this.sock.sendPresenceUpdate('paused', jid),
+              sleep(800),
+            ]);
+            throw new Error('REPLY_CANCELLED');
+          }
+          await sleep(Math.min(250, deadline - Date.now()));
+        }
         await Promise.race([
           this.sock.sendPresenceUpdate('paused', jid),
           sleep(1500),
         ]);
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && err.message === 'REPLY_CANCELLED') {
+          throw err;
+        }
         // Best-effort
       }
+    }
+
+    if (shouldCancel?.()) {
+      throw new Error('REPLY_CANCELLED');
     }
 
     const sent = await this.sock.sendMessage(jid, { text });
@@ -1356,6 +1483,8 @@ class UserWhatsAppSession {
         clearTimeout(existingTimer);
       }
 
+      const runGen = this.bumpReplyGeneration(conversation.id);
+
       this.setReplyQueueItem({
         conversationId: conversation.id,
         contactName: contactLabel,
@@ -1368,12 +1497,14 @@ class UserWhatsAppSession {
 
       const timer = setTimeout(() => {
         this.pendingAiTimers.delete(conversation.id);
+        if (!this.isReplyRunActive(conversation.id, runGen)) return;
         void this.respondWithAi(
           conversation.id,
           contact.replyJid || contact.jid,
           contactLabel,
           contact.phone,
-          body.slice(0, 80)
+          body.slice(0, 80),
+          runGen
         );
       }, 2500);
 
@@ -1403,6 +1534,13 @@ class UserWhatsAppSession {
     if (!conv) {
       throw new Error('Conversa não encontrada.');
     }
+    const existingTimer = this.pendingAiTimers.get(conversationId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.pendingAiTimers.delete(conversationId);
+    }
+
+    const runGen = this.bumpReplyGeneration(conversationId);
     const contactLabel = conv.contact.name || conv.contact.phone;
     const preview = conv.lastMessagePreview || 'Resposta acionada manualmente';
 
@@ -1418,6 +1556,9 @@ class UserWhatsAppSession {
       });
 
       const reply = await generateConversationReply(this.userId, conversationId);
+      if (!this.isReplyRunActive(conversationId, runGen)) {
+        throw new Error('REPLY_CANCELLED');
+      }
 
       this.setReplyQueueItem({
         conversationId,
@@ -1432,7 +1573,8 @@ class UserWhatsAppSession {
       const waMessageId = await this.simulateTypingAndSend(
         conv.contact.replyJid || conv.contact.jid,
         reply.text,
-        true
+        true,
+        () => !this.isReplyRunActive(conversationId, runGen)
       );
 
       const savedOut = await prisma.message.create({
@@ -1466,17 +1608,19 @@ class UserWhatsAppSession {
         },
       });
 
-      this.setReplyQueueItem({
-        conversationId,
-        contactName: contactLabel,
-        contactPhone: conv.contact.phone,
-        lastIncomingPreview: preview,
-        status: 'RESPONDED',
-        detail: reply.shouldTransferToHuman
-          ? 'Respondido • Redirecionado p/ Humano'
-          : `Respondido (${reply.ruleName})`,
-        updatedAt: new Date().toISOString(),
-      });
+      if (this.isReplyRunActive(conversationId, runGen)) {
+        this.setReplyQueueItem({
+          conversationId,
+          contactName: contactLabel,
+          contactPhone: conv.contact.phone,
+          lastIncomingPreview: preview,
+          status: 'RESPONDED',
+          detail: reply.shouldTransferToHuman
+            ? 'Respondido • Redirecionado p/ Humano'
+            : `Respondido (${reply.ruleName})`,
+          updatedAt: new Date().toISOString(),
+        });
+      }
 
       emitUserEvent(this.userId, 'message:new', savedOut);
       emitUserEvent(this.userId, 'conversation:updated', updatedConv);
@@ -1505,6 +1649,12 @@ class UserWhatsAppSession {
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Erro desconhecido';
+      if (
+        errMsg === 'REPLY_CANCELLED' ||
+        !this.isReplyRunActive(conversationId, runGen)
+      ) {
+        throw new Error('Processamento cancelado pelo usuário.');
+      }
       this.setReplyQueueItem({
         conversationId,
         contactName: contactLabel,
@@ -1523,9 +1673,14 @@ class UserWhatsAppSession {
     jid: string,
     contactLabel: string,
     contactPhone = '',
-    lastIncomingPreview = ''
+    lastIncomingPreview = '',
+    runGen?: number
   ): Promise<void> {
+    const activeGen =
+      runGen !== undefined ? runGen : this.bumpReplyGeneration(conversationId);
     try {
+      if (!this.isReplyRunActive(conversationId, activeGen)) return;
+
       const [settings, conv] = await Promise.all([
         prisma.userSettings.findUnique({ where: { userId: this.userId } }),
         prisma.conversation.findFirst({
@@ -1533,6 +1688,8 @@ class UserWhatsAppSession {
           include: { contact: true },
         }),
       ]);
+
+      if (!this.isReplyRunActive(conversationId, activeGen)) return;
 
       const phone = contactPhone || conv?.contact.phone || '';
       const preview = lastIncomingPreview || conv?.lastMessagePreview || '';
@@ -1562,6 +1719,7 @@ class UserWhatsAppSession {
       });
 
       const reply = await generateConversationReply(this.userId, conversationId);
+      if (!this.isReplyRunActive(conversationId, activeGen)) return;
 
       this.setReplyQueueItem({
         conversationId,
@@ -1577,7 +1735,8 @@ class UserWhatsAppSession {
       const waMessageId = await this.simulateTypingAndSend(
         targetJid,
         reply.text,
-        true
+        true,
+        () => !this.isReplyRunActive(conversationId, activeGen)
       );
 
       const savedOut = await prisma.message.create({
@@ -1611,17 +1770,19 @@ class UserWhatsAppSession {
         },
       });
 
-      this.setReplyQueueItem({
-        conversationId,
-        contactName: contactLabel,
-        contactPhone: phone,
-        lastIncomingPreview: preview,
-        status: 'RESPONDED',
-        detail: reply.shouldTransferToHuman
-          ? 'Respondido • Redirecionado p/ Humano'
-          : `Respondido (${reply.ruleName})`,
-        updatedAt: new Date().toISOString(),
-      });
+      if (this.isReplyRunActive(conversationId, activeGen)) {
+        this.setReplyQueueItem({
+          conversationId,
+          contactName: contactLabel,
+          contactPhone: phone,
+          lastIncomingPreview: preview,
+          status: 'RESPONDED',
+          detail: reply.shouldTransferToHuman
+            ? 'Respondido • Redirecionado p/ Humano'
+            : `Respondido (${reply.ruleName})`,
+          updatedAt: new Date().toISOString(),
+        });
+      }
 
       emitUserEvent(this.userId, 'message:new', savedOut);
       emitUserEvent(this.userId, 'conversation:updated', updatedConv);
@@ -1651,6 +1812,12 @@ class UserWhatsAppSession {
     } catch (err) {
       const errMsg =
         err instanceof Error ? err.message : 'Erro desconhecido';
+      if (
+        errMsg === 'REPLY_CANCELLED' ||
+        !this.isReplyRunActive(conversationId, activeGen)
+      ) {
+        return;
+      }
       this.setReplyQueueItem({
         conversationId,
         contactName: contactLabel,

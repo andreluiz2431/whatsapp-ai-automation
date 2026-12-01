@@ -11,6 +11,7 @@ import {
   Megaphone,
   MessageSquarePlus,
   Mic,
+  RotateCcw,
   Search,
   Send,
   Sparkles,
@@ -49,6 +50,8 @@ export function ConversationsPage({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [replyQueue, setReplyQueue] = useState<AiReplyQueueItem[]>([]);
+  const [queueActionId, setQueueActionId] = useState<string | null>(null);
+  const [retryingAllFailed, setRetryingAllFailed] = useState(false);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [allRules, setAllRules] = useState<AiRule[]>([]);
   const [search, setSearch] = useState('');
@@ -456,6 +459,60 @@ export function ConversationsPage({
     }
   };
 
+  const handleRetryQueueItem = async (conversationId: string) => {
+    setQueueActionId(conversationId);
+    try {
+      const res = await api.post<{ items: AiReplyQueueItem[] }>(
+        `/conversations/reply-queue/${conversationId}/retry`
+      );
+      setReplyQueue(res.items || []);
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao reprocessar resposta da IA.'
+      );
+    } finally {
+      setQueueActionId(null);
+    }
+  };
+
+  const handleCancelQueueItem = async (conversationId: string) => {
+    setQueueActionId(conversationId);
+    try {
+      const res = await api.post<{ items: AiReplyQueueItem[] }>(
+        `/conversations/reply-queue/${conversationId}/cancel`
+      );
+      setReplyQueue(res.items || []);
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao cancelar processamento da IA.'
+      );
+    } finally {
+      setQueueActionId(null);
+    }
+  };
+
+  const handleRetryAllFailedQueue = async () => {
+    setRetryingAllFailed(true);
+    try {
+      const res = await api.post<{ items: AiReplyQueueItem[] }>(
+        '/conversations/reply-queue/retry-failed'
+      );
+      setReplyQueue(res.items || []);
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao reprocessar falhas da fila.'
+      );
+    } finally {
+      setRetryingAllFailed(false);
+    }
+  };
+
   const queuedOrProcessingCount = replyQueue.filter(
     (i) => i.status === 'RECEIVED_QUEUED' || i.status === 'PROCESSING'
   ).length;
@@ -502,15 +559,32 @@ export function ConversationsPage({
             )}
           </div>
 
-          {(respondedCount > 0 || failedCount > 0) && (
-            <button
-              type="button"
-              onClick={handleClearCompletedQueue}
-              className="text-[11px] font-medium text-slate-400 transition hover:text-white"
-            >
-              Limpar concluídos
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {failedCount > 0 && (
+              <button
+                type="button"
+                disabled={retryingAllFailed}
+                onClick={() => void handleRetryAllFailedQueue()}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
+              >
+                <RotateCcw
+                  className={`h-3 w-3 ${retryingAllFailed ? 'animate-spin' : ''}`}
+                />
+                {retryingAllFailed
+                  ? 'Reprocessando...'
+                  : `Reprocessar falhas (${failedCount})`}
+              </button>
+            )}
+            {(respondedCount > 0 || failedCount > 0) && (
+              <button
+                type="button"
+                onClick={handleClearCompletedQueue}
+                className="text-[11px] font-medium text-slate-400 transition hover:text-white"
+              >
+                Limpar concluídos
+              </button>
+            )}
+          </div>
         </div>
 
         {replyQueue.length === 0 ? (
@@ -559,32 +633,89 @@ export function ConversationsPage({
                             ),
                           };
 
+              const isInFlight =
+                item.status === 'RECEIVED_QUEUED' ||
+                item.status === 'PROCESSING' ||
+                item.status === 'RESPONDING';
+              const isBusy = queueActionId === item.conversationId;
+
               return (
-                <button
+                <div
                   key={item.conversationId}
-                  type="button"
-                  title={item.detail || item.lastIncomingPreview}
-                  onClick={() => {
-                    setSelectionMode(false);
-                    setSelectedId(item.conversationId);
-                  }}
-                  className={`flex shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-left transition hover:brightness-110 ${badgeMeta.cls}`}
+                  className={`flex shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 transition ${badgeMeta.cls}`}
                 >
-                  {badgeMeta.icon}
-                  <div className="max-w-[180px]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[11px] font-bold text-white">
-                        {item.contactName}
-                      </span>
-                      <span className="text-[10px] font-semibold opacity-90">
-                        • {badgeMeta.label}
-                      </span>
+                  <button
+                    type="button"
+                    title={item.detail || item.lastIncomingPreview}
+                    onClick={() => {
+                      setSelectionMode(false);
+                      setSelectedId(item.conversationId);
+                    }}
+                    className="flex items-center gap-2 text-left hover:brightness-110"
+                  >
+                    {badgeMeta.icon}
+                    <div className="max-w-[175px]">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[11px] font-bold text-white">
+                          {item.contactName}
+                        </span>
+                        <span className="text-[10px] font-semibold opacity-90">
+                          • {badgeMeta.label}
+                        </span>
+                      </div>
+                      <p className="truncate text-[10px] opacity-75">
+                        {item.detail || item.lastIncomingPreview}
+                      </p>
                     </div>
-                    <p className="truncate text-[10px] opacity-75">
-                      {item.detail || item.lastIncomingPreview}
-                    </p>
-                  </div>
-                </button>
+                  </button>
+
+                  {item.status === 'FAILED' && (
+                    <div className="ml-1 flex items-center gap-1 border-l border-rose-500/30 pl-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void handleRetryQueueItem(item.conversationId)
+                        }
+                        title="Reprocessar resposta com a IA"
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-500/25 px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-emerald-500 hover:text-slate-950 disabled:opacity-50"
+                      >
+                        <RotateCcw
+                          className={`h-3 w-3 ${isBusy ? 'animate-spin' : ''}`}
+                        />
+                        Reprocessar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void handleCancelQueueItem(item.conversationId)
+                        }
+                        title="Remover da fila"
+                        className="rounded-md p-1 text-rose-200/70 transition hover:bg-rose-500/20 hover:text-white disabled:opacity-50"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  {isInFlight && (
+                    <div className="ml-1 border-l border-white/15 pl-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void handleCancelQueueItem(item.conversationId)
+                        }
+                        title="Cancelar processamento desta mensagem"
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-950/60 px-2 py-1 text-[10px] font-semibold text-slate-200 transition hover:bg-rose-500 hover:text-white disabled:opacity-50"
+                      >
+                        <X className="h-3 w-3" />
+                        Cancelar
+                      </button>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
