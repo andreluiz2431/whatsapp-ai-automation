@@ -5,6 +5,7 @@ import makeWASocket, {
   WASocket,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   proto,
   useMultiFileAuthState,
@@ -31,6 +32,140 @@ import {
 } from './businessHours';
 
 const logger = pino({ level: 'silent' });
+
+const FALLBACK_WA_VERSION: [number, number, number] = [2, 3000, 1056670190];
+const WA_VERSION_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hora
+const WA_WEB_FETCH_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+  'Sec-Fetch-Site': 'none',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Dest': 'document',
+  'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+};
+
+let cachedWaVersion: {
+  version: [number, number, number];
+  source: string;
+  fetchedAt: number;
+} | null = null;
+
+/**
+ * Resolve dinamicamente a revisão mais recente do WhatsApp Web para evitar erros 405 (client_too_old).
+ * Prioridade:
+ *  1) https://web.whatsapp.com/sw.js (revisão real e imediata do WA Web)
+ *  2) fetchLatestWaWebVersion() do Baileys (com headers de navegador)
+ *  3) fetchLatestBaileysVersion() do GitHub (somente se não for mais antigo que o fallback atual)
+ *  4) Última versão válida em cache ou FALLBACK_WA_VERSION
+ */
+async function resolveLatestWhatsAppVersion(forceRefresh = false): Promise<{
+  version: [number, number, number];
+  source: string;
+}> {
+  if (
+    !forceRefresh &&
+    cachedWaVersion &&
+    Date.now() - cachedWaVersion.fetchedAt < WA_VERSION_CACHE_TTL_MS
+  ) {
+    return {
+      version: cachedWaVersion.version,
+      source: `${cachedWaVersion.source}:cache`,
+    };
+  }
+
+  // 1) Consulta direta ao sw.js oficial do WhatsApp Web
+  try {
+    const res = await fetch('https://web.whatsapp.com/sw.js', {
+      headers: WA_WEB_FETCH_HEADERS,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (res.ok) {
+      const text = await res.text();
+      const match =
+        text.match(/\\?"client_revision\\?":\s*(\d+)/) ||
+        text.match(/"client_revision"\s*:\s*(\d+)/);
+      const rev = match?.[1] ? Number(match[1]) : NaN;
+      if (Number.isFinite(rev) && rev >= 1000000000) {
+        const version: [number, number, number] = [2, 3000, rev];
+        cachedWaVersion = {
+          version,
+          source: 'wa-web-sw',
+          fetchedAt: Date.now(),
+        };
+        console.log(
+          `[WA] Versão WA Web resolvida: ${version.join('.')} (origem: wa-web-sw)`
+        );
+        return { version, source: 'wa-web-sw' };
+      }
+    }
+  } catch (err) {
+    console.warn(
+      '[WA] Falha ao consultar web.whatsapp.com/sw.js:',
+      err instanceof Error ? err.message : err
+    );
+  }
+
+  // 2) Helper nativo do Baileys (fetchLatestWaWebVersion)
+  try {
+    const waWeb = await fetchLatestWaWebVersion({
+      headers: WA_WEB_FETCH_HEADERS,
+      timeout: 10000,
+    });
+    if (
+      waWeb?.isLatest &&
+      Array.isArray(waWeb.version) &&
+      waWeb.version.length === 3 &&
+      waWeb.version[2] >= 1000000000
+    ) {
+      cachedWaVersion = {
+        version: waWeb.version,
+        source: 'baileys-wa-web',
+        fetchedAt: Date.now(),
+      };
+      console.log(
+        `[WA] Versão WA Web resolvida: ${waWeb.version.join('.')} (origem: baileys-wa-web)`
+      );
+      return { version: waWeb.version, source: 'baileys-wa-web' };
+    }
+  } catch {
+    // segue para próximo fallback
+  }
+
+  // 3) GitHub baileys-version.json (somente se for mais novo que o fallback conhecido)
+  try {
+    const latest = await fetchLatestBaileysVersion({ timeout: 8000 });
+    if (
+      latest?.isLatest &&
+      Array.isArray(latest.version) &&
+      latest.version.length === 3 &&
+      latest.version[2] >= FALLBACK_WA_VERSION[2]
+    ) {
+      cachedWaVersion = {
+        version: latest.version,
+        source: 'baileys-github',
+        fetchedAt: Date.now(),
+      };
+      console.log(
+        `[WA] Versão WA Web resolvida: ${latest.version.join('.')} (origem: baileys-github)`
+      );
+      return { version: latest.version, source: 'baileys-github' };
+    }
+  } catch {
+    // segue para fallback local
+  }
+
+  if (cachedWaVersion) {
+    return {
+      version: cachedWaVersion.version,
+      source: `${cachedWaVersion.source}:stale-cache`,
+    };
+  }
+
+  console.warn(
+    `[WA] Usando versão WA Web fallback: ${FALLBACK_WA_VERSION.join('.')}`
+  );
+  return { version: FALLBACK_WA_VERSION, source: 'fallback' };
+}
 
 /**
  * Cache em memória com TTL e limite de entradas compatível com Baileys CacheStore
@@ -259,6 +394,8 @@ class UserWhatsAppSession {
   private isConnecting = false;
   private shouldReconnect = true;
   private reconnectAttempts = 0;
+  private consecutive405Count = 0;
+  private forceVersionRefreshNext = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private campaignRunning = false;
   private pendingAiTimers = new Map<string, NodeJS.Timeout>();
@@ -473,13 +610,10 @@ class UserWhatsAppSession {
       fs.mkdirSync(this.sessionPath, { recursive: true });
       const { state, saveCreds } = await useMultiFileAuthState(this.sessionPath);
 
-      let version: [number, number, number] = [2, 3000, 1023223821];
-      try {
-        const latest = await fetchLatestBaileysVersion();
-        version = latest.version;
-      } catch {
-        // Fallback seguro
-      }
+      const { version, source } = await resolveLatestWhatsAppVersion(
+        this.forceVersionRefreshNext
+      );
+      this.forceVersionRefreshNext = false;
 
       const sock = makeWASocket({
         version,
@@ -529,12 +663,17 @@ class UserWhatsAppSession {
         if (connection === 'open') {
           this.isConnecting = false;
           this.reconnectAttempts = 0;
+          this.consecutive405Count = 0;
           this.status = 'CONNECTED';
           this.qrDataUrl = null;
           this.lastError = null;
           const rawId = sock.user?.id || '';
           this.connectedPhone = rawId.split(':')[0]?.split('@')[0] || null;
           this.connectedName = sock.user?.name || 'Dispositivo Conectado';
+
+          console.log(
+            `[WA][${this.userId}] Conectado (${this.connectedPhone || 'ativo'}) via WA v${version.join('.')} (${source})`
+          );
 
           emitUserEvent(this.userId, 'whatsapp:qr', { qrDataUrl: null });
           await this.broadcastStatus();
@@ -551,14 +690,19 @@ class UserWhatsAppSession {
           this.sock = null;
           this.qrDataUrl = null;
 
-          const statusCode = (lastDisconnect?.error as Boom | undefined)?.output
-            ?.statusCode;
+          const boomErr = lastDisconnect?.error as Boom | undefined;
+          const statusCode = boomErr?.output?.statusCode;
           const loggedOut = statusCode === DisconnectReason.loggedOut;
           const replaced = statusCode === DisconnectReason.connectionReplaced;
+
+          console.warn(
+            `[WA][${this.userId}] connection.close statusCode=${statusCode ?? 'unknown'} msg=${boomErr?.message ?? 'n/a'} data=${JSON.stringify(boomErr?.data ?? null)} waVersion=${version.join('.')} (${source})`
+          );
 
           this.status = 'DISCONNECTED';
 
           if (loggedOut) {
+            this.consecutive405Count = 0;
             this.connectedPhone = null;
             this.connectedName = null;
             this.lastError =
@@ -567,6 +711,7 @@ class UserWhatsAppSession {
             await this.clearSessionFiles();
             await logActivity(this.userId, 'WHATSAPP', this.lastError, 'WARN');
           } else if (replaced) {
+            this.consecutive405Count = 0;
             // Outra instância assumiu temporariamente a sessão (ex: redeploy) — não briga pela conexão
             this.shouldReconnect = false;
             this.lastError =
@@ -574,16 +719,32 @@ class UserWhatsAppSession {
             await logActivity(this.userId, 'WHATSAPP', this.lastError, 'WARN');
           } else if (this.shouldReconnect) {
             this.reconnectAttempts += 1;
+
+            if (statusCode === 405) {
+              this.consecutive405Count += 1;
+              this.forceVersionRefreshNext = true;
+            } else {
+              this.consecutive405Count = 0;
+            }
+
             const delayMs = Math.min(3000 * this.reconnectAttempts, 30000);
-            this.lastError = `Conexão interrompida (código ${statusCode ?? 'desconhecido'}). Reconectando em ${Math.round(
-              delayMs / 1000
-            )}s...`;
+            const delaySec = Math.round(delayMs / 1000);
+
+            if (statusCode === 405 && this.consecutive405Count >= 3) {
+              this.lastError = `Conexão rejeitada pelo WhatsApp (código 405). Atualizando versão do protocolo e tentando novamente em ${delaySec}s... Se persistir, clique em "Limpar Sessão" e escaneie o QR novamente.`;
+            } else if (statusCode === 405) {
+              this.lastError = `Conexão rejeitada pelo WhatsApp (código 405 — atualizando versão do WhatsApp Web). Reconectando em ${delaySec}s...`;
+            } else {
+              this.lastError = `Conexão interrompida (código ${statusCode ?? 'desconhecido'}). Reconectando em ${delaySec}s...`;
+            }
+
             await logActivity(this.userId, 'WHATSAPP', this.lastError, 'WARN');
 
             this.reconnectTimer = setTimeout(() => {
               void this.connect();
             }, delayMs);
           } else {
+            this.consecutive405Count = 0;
             await logActivity(this.userId, 'WHATSAPP', 'WhatsApp desconectado.', 'INFO');
           }
 
@@ -633,6 +794,9 @@ class UserWhatsAppSession {
 
     this.status = 'DISCONNECTED';
     this.isConnecting = false;
+    this.reconnectAttempts = 0;
+    this.consecutive405Count = 0;
+    this.forceVersionRefreshNext = false;
     this.qrDataUrl = null;
     this.connectedPhone = null;
     this.connectedName = null;
