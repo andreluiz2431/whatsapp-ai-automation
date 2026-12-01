@@ -254,6 +254,15 @@ class UserCampaignRunner {
             create: { userId: this.userId, phone, jid, name: nextItem.name },
           });
 
+          const cleanCampaignPrompt = (campaign.aiConversationPrompt || '').trim();
+          const appliedCampaignPrompt =
+            campaign.autoEnableAiOnReply && cleanCampaignPrompt
+              ? cleanCampaignPrompt
+              : null;
+          const appliedCampaignName = appliedCampaignPrompt
+            ? campaign.name
+            : null;
+
           const conversation = await prisma.conversation.upsert({
             where: { contactId: contact.id },
             update: {
@@ -261,6 +270,8 @@ class UserCampaignRunner {
               activeRuleId: campaign.autoEnableAiOnReply
                 ? campaign.aiRuleId || null
                 : null,
+              campaignAiPrompt: appliedCampaignPrompt,
+              campaignName: appliedCampaignName,
               lastMessageAt: new Date(),
               lastMessagePreview: finalMessage.slice(0, 120),
             },
@@ -271,6 +282,8 @@ class UserCampaignRunner {
               activeRuleId: campaign.autoEnableAiOnReply
                 ? campaign.aiRuleId || null
                 : null,
+              campaignAiPrompt: appliedCampaignPrompt,
+              campaignName: appliedCampaignName,
               lastMessageAt: new Date(),
               lastMessagePreview: finalMessage.slice(0, 120),
             },

@@ -232,6 +232,8 @@ export interface Conversation {
   mode: 'AUTO' | 'MANUAL';
   activeRuleId: string | null;
   activeRule?: AiRule | null;
+  campaignName?: string | null;
+  campaignAiPrompt?: string | null;
   resolvedRule?: {
     id: string;
     name: string;
@@ -300,6 +302,7 @@ export interface Campaign {
   id: string;
   name: string;
   messageTemplate: string;
+  aiConversationPrompt?: string;
   useAiVariation: boolean;
   autoEnableAiOnReply: boolean;
   aiRuleId: string | null;

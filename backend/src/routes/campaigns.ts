@@ -132,6 +132,7 @@ campaignsRouter.post('/', async (req, res) => {
     const {
       name,
       messageTemplate,
+      aiConversationPrompt = '',
       useAiVariation = false,
       autoEnableAiOnReply = true,
       aiRuleId = null,
@@ -144,6 +145,7 @@ campaignsRouter.post('/', async (req, res) => {
     } = req.body as {
       name?: string;
       messageTemplate?: string;
+      aiConversationPrompt?: string;
       useAiVariation?: boolean;
       autoEnableAiOnReply?: boolean;
       aiRuleId?: string | null;
@@ -201,6 +203,7 @@ campaignsRouter.post('/', async (req, res) => {
         userId,
         name: name.trim(),
         messageTemplate: messageTemplate.trim(),
+        aiConversationPrompt: String(aiConversationPrompt || '').trim().slice(0, 4000),
         useAiVariation: Boolean(useAiVariation),
         autoEnableAiOnReply: Boolean(autoEnableAiOnReply),
         aiRuleId: aiRuleId || null,

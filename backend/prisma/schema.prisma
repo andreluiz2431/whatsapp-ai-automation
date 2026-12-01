@@ -139,6 +139,8 @@ model Conversation {
   mode               String    @default("AUTO") // AUTO | MANUAL
   activeRuleId       String?
   activeRule         AiRule?   @relation("ConversationAssignedRule", fields: [activeRuleId], references: [id], onDelete: SetNull)
+  campaignName       String?
+  campaignAiPrompt   String?
   lastMessageAt      DateTime  @default(now())
   lastMessagePreview String?
   unreadCount          Int       @default(0)
@@ -225,6 +227,7 @@ model Campaign {
   user                User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   name                String
   messageTemplate     String
+  aiConversationPrompt String        @default("")
   useAiVariation      Boolean        @default(false)
   autoEnableAiOnReply Boolean        @default(true)
   aiRuleId            String?

@@ -478,6 +478,7 @@ conversationsRouter.patch('/:id/mode', async (req, res) => {
     const mode = req.body?.mode === 'MANUAL' ? 'MANUAL' : 'AUTO';
     const activeRuleId =
       req.body?.activeRuleId !== undefined ? req.body.activeRuleId : undefined;
+    const clearCampaignPrompt = Boolean(req.body?.clearCampaignPrompt);
 
     if (activeRuleId) {
       const rule = await prisma.aiRule.findFirst({
@@ -501,6 +502,9 @@ conversationsRouter.patch('/:id/mode', async (req, res) => {
             }
           : {}),
         ...(activeRuleId !== undefined ? { activeRuleId: activeRuleId || null } : {}),
+        ...(clearCampaignPrompt
+          ? { campaignAiPrompt: null, campaignName: null }
+          : {}),
       },
       include: {
         contact: { include: { tags: { include: { tag: true } } } },

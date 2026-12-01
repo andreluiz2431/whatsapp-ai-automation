@@ -68,6 +68,8 @@ export interface ConversationRuntimeContext {
   recent20MinTranscript: string;
   recent20MinCount: number;
   currentTimeBrt: string;
+  campaignName?: string | null;
+  campaignPrompt?: string | null;
 }
 
 function getStartOfTodayBrt(now = new Date()): Date {
@@ -374,12 +376,29 @@ function buildSystemPrompt(
     }
   }
 
+  const campaignBlockLines: string[] = [];
+  const trimmedCampaignPrompt = (runtimeContext?.campaignPrompt || '').trim();
+  if (trimmedCampaignPrompt) {
+    campaignBlockLines.push(
+      '',
+      '### INSTRUÇÕES ESPECÍFICAS DESTA CAMPANHA (PRIORIDADE ALTA PARA CONDUZIR ESTA CONVERSA)'
+    );
+    if (runtimeContext?.campaignName?.trim()) {
+      campaignBlockLines.push(`Campanha ativa: ${runtimeContext.campaignName.trim()}`);
+    }
+    campaignBlockLines.push(
+      'Este contato recebeu um disparo de campanha. Siga prioritariamente estas orientações sobre como conduzir a conversa:',
+      trimmedCampaignPrompt
+    );
+  }
+
   return [
     'Você é um assistente virtual de atendimento no WhatsApp.',
     contactName ? `Nome do contato: ${contactName}.` : '',
     '',
     '### OBJETIVO DA CONVERSA',
     objective,
+    ...campaignBlockLines,
     '',
     '### TOM DE VOZ E ESTILO DE RESPOSTA',
     ...toneBlockLines,
@@ -885,6 +904,8 @@ export async function generateConversationReply(
     recent20MinTranscript,
     recent20MinCount: recent20MinMsgs.length,
     currentTimeBrt: formatBrtTime(now),
+    campaignName: conversation.campaignName,
+    campaignPrompt: conversation.campaignAiPrompt,
   };
 
   const style = resolveResponseStyle(rule, settings);

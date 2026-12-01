@@ -836,6 +836,52 @@ export function ConversationsPage({
                       {selectedConv.resolvedRule.name}
                     </span>
                   )}
+                  {selectedConv.campaignAiPrompt?.trim() && (
+                    <span
+                      title={selectedConv.campaignAiPrompt}
+                      className="inline-flex items-center gap-1 rounded bg-cyan-500/15 px-1.5 py-0.5 text-cyan-300"
+                    >
+                      Roteiro Campanha
+                      {selectedConv.campaignName
+                        ? `: ${selectedConv.campaignName}`
+                        : ''}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (
+                            !confirm(
+                              'Remover o roteiro de campanha desta conversa?'
+                            )
+                          )
+                            return;
+                          try {
+                            const updated = await api.patch<Conversation>(
+                              `/conversations/${selectedConv.id}/mode`,
+                              {
+                                mode: selectedConv.mode,
+                                clearCampaignPrompt: true,
+                              }
+                            );
+                            setConversations((prev) =>
+                              prev.map((c) =>
+                                c.id === updated.id ? updated : c
+                              )
+                            );
+                          } catch (err) {
+                            alert(
+                              err instanceof Error
+                                ? err.message
+                                : 'Erro ao remover roteiro da campanha.'
+                            );
+                          }
+                        }}
+                        title="Remover roteiro de campanha desta conversa"
+                        className="ml-0.5 text-cyan-200 hover:text-rose-300"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  )}
                 </div>
               </div>
 
