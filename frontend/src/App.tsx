@@ -56,6 +56,7 @@ export default function App() {
   const [aiReady, setAiReady] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [unreadTotal, setUnreadTotal] = useState(0);
+  const [attentionTotal, setAttentionTotal] = useState(0);
   const [focusConversationId, setFocusConversationId] = useState<string | null>(
     null
   );
@@ -68,11 +69,13 @@ export default function App() {
       user.permissions?.conversations === false
     ) {
       setUnreadTotal(0);
+      setAttentionTotal(0);
       return;
     }
     try {
       const convs = await api.get<Conversation[]>('/conversations');
       setUnreadTotal(convs.reduce((acc, c) => acc + (c.unreadCount || 0), 0));
+      setAttentionTotal(convs.filter((c) => c.needsHumanAttention).length);
     } catch {
       // ignora erro temporário
     }
@@ -95,6 +98,7 @@ export default function App() {
       setAiReady(false);
       setShowOnboarding(false);
       setUnreadTotal(0);
+      setAttentionTotal(0);
       return;
     }
 
@@ -213,6 +217,7 @@ export default function App() {
         waState={waState}
         aiUsage={aiUsage}
         unreadTotal={unreadTotal}
+        attentionTotal={attentionTotal}
         onToggleGlobalPause={handleToggleGlobalPause}
         onLogout={handleLogout}
       />

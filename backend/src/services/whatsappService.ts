@@ -1438,6 +1438,29 @@ class UserWhatsAppSession {
       // Controle de Horário de Trabalho (Horário Comercial ou Atendimento Inverso)
       const bh = evaluateBusinessHours(settings);
       if (bh.enabled && !bh.aiAllowedNow) {
+        const customerSnippet = body.replace(/\s+/g, ' ').trim().slice(0, 90);
+        const flagOffHoursAttention = async (
+          reason: string,
+          extraData: Record<string, unknown> = {}
+        ) => {
+          const flaggedConv = await prisma.conversation.update({
+            where: { id: conversation.id },
+            data: {
+              ...extraData,
+              needsHumanAttention: true,
+              humanAttentionAt: new Date(),
+              humanAttentionReason: reason,
+            },
+            include: {
+              contact: { include: { tags: { include: { tag: true } } } },
+              activeRule: true,
+            },
+          });
+          emitUserEvent(this.userId, 'conversation:updated', flaggedConv);
+          emitUserEvent(this.userId, 'dashboard:refresh', {});
+          return flaggedConv;
+        };
+
         if (bh.offHoursAction === 'SEND_MESSAGE' && bh.offHoursMessage.trim()) {
           const lastSentMs = this.lastOffHoursNoticeAt.get(conversation.id) || 0;
           const cooldownMs = bh.offHoursCooldownMin * 60 * 1000;
@@ -1464,49 +1487,52 @@ class UserWhatsAppSession {
                   status: 'SENT',
                 },
               });
-              const updatedNoticeConv = await prisma.conversation.update({
-                where: { id: conversation.id },
-                data: {
+              emitUserEvent(this.userId, 'message:new', savedNotice);
+              await flagOffHoursAttention(
+                `Mensagem fora do horário (${bh.currentLocalTime}) — aviso enviado. Cliente: "${customerSnippet}"`,
+                {
                   lastMessageAt: new Date(),
                   lastMessagePreview: noticeText.slice(0, 120),
-                },
-                include: {
-                  contact: { include: { tags: { include: { tag: true } } } },
-                  activeRule: true,
-                },
-              });
-              emitUserEvent(this.userId, 'message:new', savedNotice);
-              emitUserEvent(this.userId, 'conversation:updated', updatedNoticeConv);
-              emitUserEvent(this.userId, 'dashboard:refresh', {});
+                }
+              );
               await logActivity(
                 this.userId,
                 'AI',
-                `Aviso de fora do horário (${bh.currentLocalTime}) enviado para ${contactLabel}.`,
-                'INFO'
+                `Aviso de fora do horário (${bh.currentLocalTime}) enviado para ${contactLabel} e alerta de atenção humana gerado no Painel.`,
+                'WARN'
               );
             } catch (noticeErr) {
+              await flagOffHoursAttention(
+                `Mensagem fora do horário (${bh.currentLocalTime}) — falha ao enviar aviso automático. Cliente: "${customerSnippet}"`
+              );
               await logActivity(
                 this.userId,
                 'AI',
                 `Falha ao enviar aviso de fora do horário para ${contactLabel}: ${
                   noticeErr instanceof Error ? noticeErr.message : 'erro desconhecido'
-                }`,
+                } (alerta de atenção humana gerado).`,
                 'ERROR'
               );
             }
           } else {
+            await flagOffHoursAttention(
+              `Nova mensagem fora do horário (${bh.currentLocalTime}) — aviso já enviado recentemente. Cliente: "${customerSnippet}"`
+            );
             await logActivity(
               this.userId,
               'AI',
-              `Fora do horário (${bh.currentLocalTime}) — aviso já enviado recentemente para ${contactLabel} (cooldown ${bh.offHoursCooldownMin} min).`,
+              `Fora do horário (${bh.currentLocalTime}) — aviso já enviado recentemente para ${contactLabel} (cooldown ${bh.offHoursCooldownMin} min); alerta de atenção humana mantido.`,
               'INFO'
             );
           }
         } else {
+          await flagOffHoursAttention(
+            `Mensagem recebida fora do horário (${bh.currentLocalTime}) — IA pausada. Cliente: "${customerSnippet}"`
+          );
           await logActivity(
             this.userId,
             'AI',
-            `Fora do horário de trabalho (${bh.currentLocalTime}) — IA pausada para ${contactLabel}.`,
+            `Fora do horário de trabalho (${bh.currentLocalTime}) — IA pausada para ${contactLabel} e alerta de atenção humana gerado no Painel.`,
             'WARN'
           );
         }

@@ -1,4 +1,5 @@
 import {
+  BellRing,
   BookOpen,
   Bot,
   GraduationCap,
@@ -34,6 +35,7 @@ interface Props {
   waState: WhatsAppState;
   aiUsage: AiUsageSummary | null;
   unreadTotal: number;
+  attentionTotal?: number;
   onToggleGlobalPause: () => void;
   onLogout: () => void;
 }
@@ -88,6 +90,7 @@ export function Sidebar({
   waState,
   aiUsage,
   unreadTotal,
+  attentionTotal = 0,
   onToggleGlobalPause,
   onLogout,
 }: Props) {
@@ -305,9 +308,31 @@ export function Sidebar({
                 <Icon className="h-4 w-4" />
                 {item.label}
               </span>
-              {item.id === 'conversations' && unreadTotal > 0 && (
-                <span className="ml-2 rounded-full bg-emerald-500 px-2 py-0.5 text-[11px] font-bold text-slate-950">
-                  {unreadTotal}
+              {item.id === 'dashboard' && attentionTotal > 0 && (
+                <span
+                  title={`${attentionTotal} atendimento(s) aguardando atenção humana`}
+                  className="ml-2 inline-flex items-center gap-1 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-extrabold text-slate-950"
+                >
+                  <BellRing className="h-3 w-3 animate-pulse" />
+                  {attentionTotal}
+                </span>
+              )}
+              {item.id === 'conversations' && (unreadTotal > 0 || attentionTotal > 0) && (
+                <span className="ml-2 flex items-center gap-1">
+                  {attentionTotal > 0 && (
+                    <span
+                      title={`${attentionTotal} conversa(s) precisando de atenção humana`}
+                      className="inline-flex items-center gap-0.5 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 ring-1 ring-amber-400/40"
+                    >
+                      <BellRing className="h-2.5 w-2.5" />
+                      {attentionTotal}
+                    </span>
+                  )}
+                  {unreadTotal > 0 && (
+                    <span className="rounded-full bg-emerald-500 px-2 py-0.5 text-[11px] font-bold text-slate-950">
+                      {unreadTotal}
+                    </span>
+                  )}
                 </span>
               )}
             </button>
