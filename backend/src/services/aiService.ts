@@ -887,7 +887,7 @@ async function callGeminiSingleModel(
       contents,
       generationConfig: {
         temperature,
-        maxOutputTokens: 2048,
+        maxOutputTokens: 4096,
       },
     }),
   });
@@ -2362,16 +2362,49 @@ export async function categorizeTrainingExamplesWithAi(
     return { categorizedCount: 0, categories: existingCategories };
   }
 
+  const settings = await getUserSettings(userId);
+  let activeProvider: 'gemini' | 'ollama' = resolveFeatureProvider(
+    settings,
+    'training'
+  );
+  let switchedProviderForRun = false;
+
   let categorizedCount = 0;
   // Quando re-categorizamos TODOS (onlyUncategorized=false), começamos do zero para eliminar categorias genéricas antigas
   const collectedCategories = new Set<string>(
     onlyUncategorized ? existingCategories : []
   );
 
-  // Processa em lotes de até 25 exemplos por chamada para manter alta granularidade e palavras-chave ricas sem truncar JSON
-  const batchSize = 25;
-  for (let i = 0; i < targets.length; i += batchSize) {
-    const batch = targets.slice(i, i + batchSize);
+  const parseCategorizationJson = (
+    raw: string
+  ): Array<{ id?: string; category?: string; keywords?: string }> => {
+    const cleaned = raw
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+    const jsonStart = cleaned.indexOf('{');
+    const jsonEnd = cleaned.lastIndexOf('}');
+    const jsonSlice =
+      jsonStart !== -1 && jsonEnd !== -1
+        ? cleaned.slice(jsonStart, jsonEnd + 1)
+        : cleaned;
+    const parsed = JSON.parse(jsonSlice) as {
+      items?: Array<{ id?: string; category?: string; keywords?: string }>;
+    };
+    if (!Array.isArray(parsed.items)) {
+      throw new Error('JSON sem array items');
+    }
+    return parsed.items;
+  };
+
+  // Lotes menores para Ollama (evita timeout em CPU) e maiores para Gemini (mais rápido)
+  let cursor = 0;
+  while (cursor < targets.length) {
+    const batchSize = activeProvider === 'ollama' ? 8 : 20;
+    const batch = targets.slice(cursor, cursor + batchSize);
+    cursor += batch.length;
+
     const knownSpecificCategories = Array.from(collectedCategories);
 
     const systemPrompt = [
@@ -2396,49 +2429,85 @@ export async function categorizeTrainingExamplesWithAi(
 
     const payload = batch.map((ex) => ({
       id: ex.id,
-      cliente: ex.customerMessage.slice(0, 260),
-      resposta: ex.idealResponse.slice(0, 300),
-      obs: (ex.feedbackNote || '').slice(0, 140),
+      cliente: ex.customerMessage.slice(0, 180),
+      resposta: ex.idealResponse.slice(0, 200),
+      ...(ex.feedbackNote ? { obs: ex.feedbackNote.slice(0, 80) } : {}),
     }));
 
-    const raw = await invokeProvider(
-      userId,
-      systemPrompt,
-      [
-        {
-          role: 'user',
-          content: `Categorize os ${batch.length} exemplos abaixo com alta especificidade por software/tipo de problema:\n${JSON.stringify(
-            payload
-          )}`,
-        },
-      ],
-      'training',
-      0.25
-    );
+    const turns: ChatTurn[] = [
+      {
+        role: 'user',
+        content: `Categorize os ${batch.length} exemplos abaixo com alta especificidade por software/tipo de problema:\n${JSON.stringify(
+          payload
+        )}`,
+      },
+    ];
 
-    const cleaned = raw
-      .replace(/^```json\s*/i, '')
-      .replace(/^```\s*/i, '')
-      .replace(/```\s*$/i, '')
-      .trim();
-    const jsonStart = cleaned.indexOf('{');
-    const jsonEnd = cleaned.lastIndexOf('}');
-    const jsonSlice =
-      jsonStart !== -1 && jsonEnd !== -1
-        ? cleaned.slice(jsonStart, jsonEnd + 1)
-        : cleaned;
+    let parsedItems: Array<{
+      id?: string;
+      category?: string;
+      keywords?: string;
+    }> = [];
 
-    let parsedItems: Array<{ id?: string; category?: string; keywords?: string }> =
-      [];
     try {
-      const parsed = JSON.parse(jsonSlice) as {
-        items?: Array<{ id?: string; category?: string; keywords?: string }>;
-      };
-      parsedItems = Array.isArray(parsed.items) ? parsed.items : [];
-    } catch {
-      throw new Error(
-        'A IA retornou um formato inesperado ao categorizar os exemplos. Tente novamente.'
+      const raw = await runSingleProvider(
+        activeProvider,
+        settings,
+        userId,
+        systemPrompt,
+        turns,
+        'training',
+        0.25
       );
+      parsedItems = parseCategorizationJson(raw);
+    } catch (primaryErr) {
+      const primaryMsg =
+        primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+      const secondary: 'gemini' | 'ollama' =
+        activeProvider === 'ollama' ? 'gemini' : 'ollama';
+
+      if (
+        !switchedProviderForRun &&
+        settings.aiAutoFallback &&
+        isProviderConfiguredForFallback(settings, secondary)
+      ) {
+        console.warn(
+          `[AI][Categorize][Fallback] ${activeProvider.toUpperCase()} falhou (${primaryMsg}) -> fixando ${secondary.toUpperCase()} para concluir os lotes restantes.`
+        );
+        await logActivity(
+          userId,
+          'AI',
+          `Fallback automático (Categorização IA): ${activeProvider.toUpperCase()} falhou (${primaryMsg}). Alternando os lotes restantes para ${secondary.toUpperCase()}...`,
+          'WARN'
+        );
+        activeProvider = secondary;
+        switchedProviderForRun = true;
+
+        try {
+          const fallbackRaw = await runSingleProvider(
+            secondary,
+            settings,
+            userId,
+            systemPrompt,
+            turns,
+            'training',
+            0.25
+          );
+          parsedItems = parseCategorizationJson(fallbackRaw);
+        } catch (secondaryErr) {
+          const secondaryMsg =
+            secondaryErr instanceof Error
+              ? secondaryErr.message
+              : String(secondaryErr);
+          const fullErr = `Falha na categorização nos dois provedores — ${
+            secondary === 'gemini' ? 'OLLAMA' : 'GEMINI'
+          }: ${primaryMsg} | Fallback ${secondary.toUpperCase()}: ${secondaryMsg}`;
+          console.error(`[AI][Categorize][ERROR] ${fullErr}`);
+          throw new Error(fullErr);
+        }
+      } else {
+        throw primaryErr;
+      }
     }
 
     const validIds = new Set(batch.map((b) => b.id));
