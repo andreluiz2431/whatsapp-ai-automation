@@ -718,10 +718,28 @@ trainingRouter.put('/examples/:id', async (req, res) => {
       isActive,
     } = req.body;
 
+    if (customerMessage !== undefined && !String(customerMessage).trim()) {
+      res.status(400).json({ error: 'A mensagem do cliente não pode ficar vazia.' });
+      return;
+    }
+    if (idealResponse !== undefined && !String(idealResponse).trim()) {
+      res.status(400).json({ error: 'A resposta ideal da IA não pode ficar vazia.' });
+      return;
+    }
+    if (ruleId) {
+      const ownedRule = await prisma.aiRule.findFirst({
+        where: { id: String(ruleId), userId },
+      });
+      if (!ownedRule) {
+        res.status(400).json({ error: 'Regra / Persona de IA inválida.' });
+        return;
+      }
+    }
+
     const updated = await prisma.aiTrainingExample.update({
       where: { id: existing.id },
       data: {
-        ...(ruleId !== undefined ? { ruleId: ruleId || null } : {}),
+        ...(ruleId !== undefined ? { ruleId: ruleId ? String(ruleId) : null } : {}),
         ...(customerMessage !== undefined
           ? { customerMessage: String(customerMessage).trim() }
           : {}),

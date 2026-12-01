@@ -109,8 +109,20 @@ export function TrainingPage() {
   } | null>(null);
   const [exampleSearch, setExampleSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [filterRuleId, setFilterRuleId] = useState<string>('ALL');
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [editingCatValue, setEditingCatValue] = useState('');
+
+  // Edição completa de exemplo + troca rápida de Regra / Persona
+  const [editingExampleId, setEditingExampleId] = useState<string | null>(null);
+  const [editCustomerMsg, setEditCustomerMsg] = useState('');
+  const [editIdealResp, setEditIdealResp] = useState('');
+  const [editNote, setEditNote] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editKeywords, setEditKeywords] = useState('');
+  const [editRuleId, setEditRuleId] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [updatingRuleForId, setUpdatingRuleForId] = useState<string | null>(null);
 
   const [batchFile, setBatchFile] = useState<File | null>(null);
   const [batchText, setBatchText] = useState('');
@@ -451,6 +463,73 @@ export function TrainingPage() {
     }
   };
 
+  const startEditExample = (ex: AiTrainingExample) => {
+    setEditingCatId(null);
+    setEditingExampleId(ex.id);
+    setEditCustomerMsg(ex.customerMessage);
+    setEditIdealResp(ex.idealResponse);
+    setEditNote(ex.feedbackNote || '');
+    setEditCategory(ex.category || '');
+    setEditKeywords(ex.keywords || '');
+    setEditRuleId(ex.ruleId || '');
+  };
+
+  const cancelEditExample = () => {
+    setEditingExampleId(null);
+    setEditCustomerMsg('');
+    setEditIdealResp('');
+    setEditNote('');
+    setEditCategory('');
+    setEditKeywords('');
+    setEditRuleId('');
+  };
+
+  const handleSaveExampleEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingExampleId) return;
+    if (!editCustomerMsg.trim() || !editIdealResp.trim()) {
+      alert('Preencha a mensagem do cliente e a resposta ideal da IA.');
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      await api.put(`/training/examples/${editingExampleId}`, {
+        ruleId: editRuleId || null,
+        customerMessage: editCustomerMsg.trim(),
+        idealResponse: editIdealResp.trim(),
+        feedbackNote: editNote.trim() || null,
+        category: editCategory.trim() || null,
+        keywords: editKeywords.trim() || null,
+      });
+      cancelEditExample();
+      await loadOverview();
+    } catch (err) {
+      alert(
+        err instanceof Error ? err.message : 'Erro ao salvar alterações do exemplo.'
+      );
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleQuickChangeRule = async (exampleId: string, nextRuleId: string) => {
+    setUpdatingRuleForId(exampleId);
+    try {
+      await api.put(`/training/examples/${exampleId}`, {
+        ruleId: nextRuleId || null,
+      });
+      await loadOverview();
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao alterar Regra / Persona do exemplo.'
+      );
+    } finally {
+      setUpdatingRuleForId(null);
+    }
+  };
+
   const handleToggleExample = async (ex: AiTrainingExample) => {
     await api.put(`/training/examples/${ex.id}`, { isActive: !ex.isActive });
     await loadOverview();
@@ -676,6 +755,15 @@ export function TrainingPage() {
   );
 
   const filteredExamples = examples.filter((ex) => {
+    if (filterRuleId === '__GLOBAL__' && ex.ruleId) return false;
+    if (
+      filterRuleId !== 'ALL' &&
+      filterRuleId !== '__GLOBAL__' &&
+      ex.ruleId !== filterRuleId
+    ) {
+      return false;
+    }
+
     const cat = (ex.category || '').trim();
     if (selectedCategory === '__UNCATEGORIZED__' && cat) return false;
     if (
@@ -1176,6 +1264,7 @@ export function TrainingPage() {
                     setShowAddForm(false);
                   } else {
                     setManualPanelMode('single');
+                    setNewRuleId(selectedRuleId || '');
                     setShowAddForm(true);
                   }
                 }}
@@ -1558,11 +1647,25 @@ export function TrainingPage() {
                     className="w-full rounded-xl border border-slate-800 bg-slate-950 py-2 pr-3 pl-9 text-xs text-slate-200 placeholder-slate-500 focus:border-violet-500 focus:outline-none"
                   />
                 </div>
-                {sortedCategories.length > 0 && uncategorizedCount === 0 && (
+                <div className="flex items-center gap-2">
+                  <select
+                    value={filterRuleId}
+                    onChange={(e) => setFilterRuleId(e.target.value)}
+                    title="Filtrar exemplos por Regra / Persona"
+                    className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="ALL">Todas as Regras / Personas</option>
+                    <option value="__GLOBAL__">Somente Global</option>
+                    {rules.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        [{r.scope}] {r.name}
+                      </option>
+                    ))}
+                  </select>
                   <span className="shrink-0 text-[11px] text-slate-400">
-                    {filteredExamples.length} de {examples.length} exemplo(s)
+                    {filteredExamples.length}/{examples.length}
                   </span>
-                )}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1623,6 +1726,7 @@ export function TrainingPage() {
                 type="button"
                 onClick={() => {
                   setSelectedCategory('ALL');
+                  setFilterRuleId('ALL');
                   setExampleSearch('');
                 }}
                 className="font-semibold text-emerald-400 hover:underline"
@@ -1632,151 +1736,314 @@ export function TrainingPage() {
             </div>
           ) : (
             <div className="grid gap-3 lg:grid-cols-2">
-              {filteredExamples.map((ex) => (
+              {filteredExamples.map((ex) => {
+                const isEditing = editingExampleId === ex.id;
+                return (
                 <div
                   key={ex.id}
                   className={`rounded-2xl border p-4 transition ${
-                    ex.isActive
-                      ? 'border-slate-800 bg-slate-900/70'
-                      : 'border-slate-800/50 bg-slate-900/30 opacity-60'
+                    isEditing
+                      ? 'border-emerald-500/60 bg-slate-900/90 shadow-lg shadow-emerald-950/30'
+                      : ex.isActive
+                        ? 'border-slate-800 bg-slate-900/70'
+                        : 'border-slate-800/50 bg-slate-900/30 opacity-60'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                        {ex.rule ? ex.rule.name : 'Global'}
-                      </span>
-
-                      {editingCatId === ex.id ? (
-                        <span className="inline-flex items-center gap-1">
-                          <input
-                            value={editingCatValue}
-                            onChange={(e) => setEditingCatValue(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void handleSaveManualCategory(ex.id);
-                              } else if (e.key === 'Escape') {
-                                setEditingCatId(null);
-                              }
-                            }}
-                            placeholder="Assunto..."
-                            className="w-36 rounded-md border border-violet-500/50 bg-slate-950 px-2 py-0.5 text-[10px] text-white focus:outline-none"
-                            autoFocus
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void handleSaveManualCategory(ex.id)}
-                            className="rounded bg-violet-500 px-1.5 py-0.5 text-[10px] font-bold text-white"
-                          >
-                            OK
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingCatId(null)}
-                            className="text-slate-400 hover:text-white"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
+                  {isEditing ? (
+                    <form onSubmit={handleSaveExampleEdit} className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Editando Exemplo de Treinamento
                         </span>
-                      ) : ex.category ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/35 bg-violet-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-violet-200">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedCategory(ex.category!)}
-                            title="Filtrar por este assunto"
-                            className="hover:underline"
-                          >
-                            {ex.category}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingCatId(ex.id);
-                              setEditingCatValue(ex.category || '');
-                            }}
-                            title="Editar assunto"
-                            className="text-violet-300/70 hover:text-white"
-                          >
-                            <Edit3 className="h-2.5 w-2.5" />
-                          </button>
-                        </span>
-                      ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingCatId(ex.id);
-                            setEditingCatValue('');
-                          }}
-                          className="rounded-full border border-dashed border-slate-700 px-2 py-0.5 text-[10px] text-slate-400 hover:border-violet-500/50 hover:text-violet-300"
+                          onClick={cancelEditExample}
+                          className="text-slate-400 hover:text-white"
+                          title="Cancelar edição"
                         >
-                          + Assunto
+                          <X className="h-4 w-4" />
                         </button>
-                      )}
-
-                      <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-400">
-                        {ex.source}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => handleToggleExample(ex)}
-                        className={`rounded-lg px-2 py-1 text-[10px] font-semibold ${
-                          ex.isActive
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {ex.isActive ? 'Ativo' : 'Pausado'}
-                      </button>
-                      <button
-                        onClick={() => handleDeleteExample(ex.id)}
-                        className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-400"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="mt-3 space-y-2 text-xs">
-                    <div className="rounded-xl bg-slate-950/70 p-2.5">
-                      <span className="font-semibold text-slate-400">
-                        Cliente:{' '}
-                      </span>
-                      <span className="text-slate-200">{ex.customerMessage}</span>
-                    </div>
-                    <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-2.5">
-                      <span className="font-semibold text-emerald-300">
-                        Resposta Ideal:{' '}
-                      </span>
-                      <span className="text-white">{ex.idealResponse}</span>
-                    </div>
-                    {ex.feedbackNote && (
-                      <p className="text-[11px] text-slate-400">
-                        Obs: {ex.feedbackNote}
-                      </p>
-                    )}
-                    {ex.keywords && (
-                      <div className="flex flex-wrap gap-1 pt-0.5">
-                        {ex.keywords
-                          .split(',')
-                          .map((k) => k.trim())
-                          .filter(Boolean)
-                          .slice(0, 5)
-                          .map((kw) => (
-                            <button
-                              key={kw}
-                              type="button"
-                              onClick={() => setExampleSearch(kw)}
-                              className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-violet-500/20 hover:text-violet-200"
-                            >
-                              #{kw}
-                            </button>
-                          ))}
                       </div>
-                    )}
-                  </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-300">
+                          Regra / Persona vinculada
+                        </label>
+                        <select
+                          value={editRuleId}
+                          onChange={(e) => setEditRuleId(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                        >
+                          <option value="">
+                            Global (aplicar em todas as regras)
+                          </option>
+                          {rules.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              Somente na regra: [{r.scope}] {r.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                          Quando o cliente perguntar / disser:
+                        </label>
+                        <textarea
+                          required
+                          rows={2}
+                          value={editCustomerMsg}
+                          onChange={(e) => setEditCustomerMsg(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-emerald-300">
+                          Resposta ideal da IA:
+                        </label>
+                        <textarea
+                          required
+                          rows={3}
+                          value={editIdealResp}
+                          onChange={(e) => setEditIdealResp(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                            Assunto / Categoria
+                          </label>
+                          <input
+                            value={editCategory}
+                            onChange={(e) => setEditCategory(e.target.value)}
+                            placeholder="Ex: Preços e Pagamento"
+                            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-violet-500 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                            Palavras-chave (separadas por vírgula)
+                          </label>
+                          <input
+                            value={editKeywords}
+                            onChange={(e) => setEditKeywords(e.target.value)}
+                            placeholder="Ex: pix, boleto, desconto"
+                            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-violet-500 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                          Observação / regra extra (opcional)
+                        </label>
+                        <input
+                          value={editNote}
+                          onChange={(e) => setEditNote(e.target.value)}
+                          placeholder="Observação para guiar a IA..."
+                          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={savingEdit}
+                          onClick={cancelEditExample}
+                          className="rounded-xl border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingEdit}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          {savingEdit ? 'Salvando...' : 'Salvar Alterações'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            value={ex.ruleId || ''}
+                            disabled={updatingRuleForId === ex.id}
+                            onChange={(e) =>
+                              void handleQuickChangeRule(ex.id, e.target.value)
+                            }
+                            title="Clique para alterar a Regra / Persona deste exemplo"
+                            className="max-w-[190px] cursor-pointer truncate rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 focus:border-emerald-400 focus:outline-none disabled:opacity-50"
+                          >
+                            <option value="" className="bg-slate-900 text-white">
+                              Global (todas)
+                            </option>
+                            {rules.map((r) => (
+                              <option
+                                key={r.id}
+                                value={r.id}
+                                className="bg-slate-900 text-white"
+                              >
+                                [{r.scope}] {r.name}
+                              </option>
+                            ))}
+                          </select>
+
+                          {editingCatId === ex.id ? (
+                            <span className="inline-flex items-center gap-1">
+                              <input
+                                value={editingCatValue}
+                                onChange={(e) => setEditingCatValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleSaveManualCategory(ex.id);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingCatId(null);
+                                  }
+                                }}
+                                placeholder="Assunto..."
+                                className="w-36 rounded-md border border-violet-500/50 bg-slate-950 px-2 py-0.5 text-[10px] text-white focus:outline-none"
+                                autoFocus
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveManualCategory(ex.id)}
+                                className="rounded bg-violet-500 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                              >
+                                OK
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingCatId(null)}
+                                className="text-slate-400 hover:text-white"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ) : ex.category ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/35 bg-violet-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-violet-200">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedCategory(ex.category!)}
+                                title="Filtrar por este assunto"
+                                className="hover:underline"
+                              >
+                                {ex.category}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCatId(ex.id);
+                                  setEditingCatValue(ex.category || '');
+                                }}
+                                title="Editar assunto"
+                                className="text-violet-300/70 hover:text-white"
+                              >
+                                <Edit3 className="h-2.5 w-2.5" />
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCatId(ex.id);
+                                setEditingCatValue('');
+                              }}
+                              className="rounded-full border border-dashed border-slate-700 px-2 py-0.5 text-[10px] text-slate-400 hover:border-violet-500/50 hover:text-violet-300"
+                            >
+                              + Assunto
+                            </button>
+                          )}
+
+                          <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-400">
+                            {ex.source}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEditExample(ex)}
+                            title="Editar exemplo e Regra / Persona"
+                            className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-200 transition hover:bg-emerald-500/20 hover:text-emerald-300"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            Editar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleExample(ex)}
+                            className={`rounded-lg px-2 py-1 text-[10px] font-semibold ${
+                              ex.isActive
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {ex.isActive ? 'Ativo' : 'Pausado'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteExample(ex.id)}
+                            title="Excluir exemplo"
+                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-3 space-y-2 text-xs">
+                        <div className="rounded-xl bg-slate-950/70 p-2.5">
+                          <span className="font-semibold text-slate-400">
+                            Cliente:{' '}
+                          </span>
+                          <span className="whitespace-pre-wrap text-slate-200">
+                            {ex.customerMessage}
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-2.5">
+                          <span className="font-semibold text-emerald-300">
+                            Resposta Ideal:{' '}
+                          </span>
+                          <span className="whitespace-pre-wrap text-white">
+                            {ex.idealResponse}
+                          </span>
+                        </div>
+                        {ex.feedbackNote && (
+                          <p className="text-[11px] text-slate-400">
+                            Obs: {ex.feedbackNote}
+                          </p>
+                        )}
+                        {ex.keywords && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {ex.keywords
+                              .split(',')
+                              .map((k) => k.trim())
+                              .filter(Boolean)
+                              .slice(0, 5)
+                              .map((kw) => (
+                                <button
+                                  key={kw}
+                                  type="button"
+                                  onClick={() => setExampleSearch(kw)}
+                                  className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-violet-500/20 hover:text-violet-200"
+                                >
+                                  #{kw}
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
