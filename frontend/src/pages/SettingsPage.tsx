@@ -1,5 +1,7 @@
 import {
+  Bot,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Cpu,
   ExternalLink,
@@ -8,7 +10,9 @@ import {
   Image as ImageIcon,
   Mic,
   Moon,
+  MousePointerClick,
   Plus,
+  RotateCcw,
   Save,
   ShieldAlert,
   SlidersHorizontal,
@@ -18,7 +22,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import {
+  ChangeEvent,
+  FormEvent,
+  ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   EMOJI_STYLE_OPTIONS,
   RESPONSE_LENGTH_OPTIONS,
@@ -34,6 +46,65 @@ import {
   OffHoursTemplate,
   WeeklyBusinessHours,
 } from '../types';
+
+type BlockId =
+  | 'provider'
+  | 'style'
+  | 'behavior'
+  | 'businessHours'
+  | 'vision'
+  | 'audio'
+  | 'antiBan';
+
+const ALL_BLOCK_IDS: BlockId[] = [
+  'provider',
+  'style',
+  'behavior',
+  'businessHours',
+  'vision',
+  'audio',
+  'antiBan',
+];
+
+const BLOCK_KEYS: Record<BlockId, Array<keyof AppSettings>> = {
+  provider: [
+    'aiProvider',
+    'geminiApiKey',
+    'geminiModel',
+    'ollamaBaseUrl',
+    'ollamaModel',
+    'dailyAiRequestLimit',
+  ],
+  style: [
+    'trainingFlexibility',
+    'responseTone',
+    'responseLength',
+    'emojiStyle',
+    'customStyleNote',
+  ],
+  behavior: ['autoPauseOnManualSend', 'autoSummarizeConversations'],
+  businessHours: [
+    'businessHoursEnabled',
+    'businessHoursTimezone',
+    'businessHoursMode',
+    'businessHoursScheduleJson',
+    'offHoursAction',
+    'offHoursMessage',
+    'offHoursCooldownMin',
+  ],
+  vision: ['enableImageReading', 'geminiVisionModel', 'imageAnalysisPrompt'],
+  audio: [
+    'enableAudioTranscription',
+    'geminiAudioModel',
+    'audioTranscriptionPrompt',
+  ],
+  antiBan: [
+    'defaultMinDelaySec',
+    'defaultMaxDelaySec',
+    'defaultBatchSize',
+    'defaultBatchPauseMin',
+  ],
+};
 
 const DAY_LIST: Array<{ key: string; label: string; short: string }> = [
   { key: '1', label: 'Segunda-feira', short: 'Seg' },
@@ -126,6 +197,188 @@ function parseScheduleSafe(raw?: string | null): WeeklyBusinessHours {
   }
 }
 
+function normalizeVal(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'boolean' || typeof val === 'number') return String(val);
+  return JSON.stringify(val);
+}
+
+interface AccordionBlockProps {
+  id: BlockId;
+  icon: ReactNode;
+  title: string;
+  summary: string;
+  badge?: ReactNode;
+  isExpanded: boolean;
+  isPinned: boolean;
+  changedCount: number;
+  isSaving: boolean;
+  justSaved: boolean;
+  onTogglePin: () => void;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+  onFocusOrInteract: () => void;
+  onSaveBlock: () => void;
+  onResetBlock: () => void;
+  children: ReactNode;
+}
+
+function SettingsAccordionBlock({
+  icon,
+  title,
+  summary,
+  badge,
+  isExpanded,
+  isPinned,
+  changedCount,
+  isSaving,
+  justSaved,
+  onTogglePin,
+  onMouseEnter,
+  onMouseLeave,
+  onFocusOrInteract,
+  onSaveBlock,
+  onResetBlock,
+  children,
+}: AccordionBlockProps) {
+  const isDirty = changedCount > 0;
+
+  return (
+    <div
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      className={`overflow-hidden rounded-2xl border bg-slate-900/70 transition-colors ${
+        isDirty
+          ? 'border-amber-500/45 shadow-[0_0_0_1px_rgba(245,158,11,0.12)]'
+          : isExpanded
+            ? 'border-slate-700'
+            : 'border-slate-800 hover:border-slate-700/80'
+      }`}
+    >
+      {/* Cabeçalho Dropdown */}
+      <button
+        type="button"
+        onClick={onTogglePin}
+        aria-expanded={isExpanded}
+        className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition hover:bg-slate-800/35"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-3.5">
+          <div
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+              isDirty
+                ? 'border-amber-500/40 bg-amber-500/10'
+                : 'border-slate-800 bg-slate-950/80'
+            }`}
+          >
+            {icon}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-bold text-white sm:text-base">
+                {title}
+              </h3>
+              {isDirty && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                  ● {changedCount}{' '}
+                  {changedCount === 1 ? 'alteração' : 'alterações'}
+                </span>
+              )}
+              {justSaved && !isDirty && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Salvo
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 truncate text-xs text-slate-400">{summary}</p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2.5">
+          {badge}
+          <span
+            title={
+              isPinned
+                ? 'Clique para recolher'
+                : isExpanded
+                  ? 'Clique para fixar aberto'
+                  : 'Clique ou passe o mouse para expandir'
+            }
+            className={`flex h-7 w-7 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/70 text-slate-400 transition-transform duration-200 ${
+              isExpanded ? 'rotate-180 text-emerald-400' : ''
+            }`}
+          >
+            <ChevronDown className="h-4 w-4" />
+          </span>
+        </div>
+      </button>
+
+      {/* Conteúdo Expansível */}
+      {isExpanded && (
+        <div
+          onFocusCapture={onFocusOrInteract}
+          onClickCapture={onFocusOrInteract}
+          className="space-y-5 border-t border-slate-800/80 px-5 py-5 sm:px-6"
+        >
+          {children}
+
+          {/* Rodapé com botão Salvar individual do bloco */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-4">
+            <div className="text-xs">
+              {justSaved && !isDirty ? (
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-400">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Bloco salvo com sucesso!
+                </span>
+              ) : isDirty ? (
+                <span className="font-medium text-amber-300">
+                  {changedCount}{' '}
+                  {changedCount === 1
+                    ? 'configuração alterada'
+                    : 'configurações alteradas'}{' '}
+                  neste bloco (não salvo).
+                </span>
+              ) : (
+                <span className="text-slate-500">
+                  Nenhuma alteração pendente neste bloco.
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {isDirty && (
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={onResetBlock}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-300 transition hover:bg-slate-700 disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Desfazer
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isSaving || !isDirty}
+                onClick={onSaveBlock}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                  isDirty
+                    ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                    : 'border border-slate-700 bg-slate-800 text-slate-400'
+                }`}
+              >
+                <Save className="h-3.5 w-3.5" />
+                {isSaving ? 'Salvando bloco...' : 'Salvar este bloco'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface Props {
   user?: AuthUser;
 }
@@ -134,12 +387,17 @@ export function SettingsPage({ user }: Props) {
   const isAdmin = Boolean(user?.isOwner || user?.role === 'ADMIN');
   const canUseVision = isAdmin || user?.permissions?.vision !== false;
   const canUseAudio = isAdmin || user?.permissions?.audio !== false;
+
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [savedSettings, setSavedSettings] = useState<AppSettings | null>(null);
   const [aiHealth, setAiHealth] = useState<AiHealth | null>(null);
   const [businessHoursStatus, setBusinessHoursStatus] =
     useState<BusinessHoursStatus | null>(null);
   const [schedule, setSchedule] = useState<WeeklyBusinessHours>(() =>
     structuredClone(DEFAULT_SCHEDULE)
+  );
+  const [savedScheduleJson, setSavedScheduleJson] = useState<string>(() =>
+    JSON.stringify(DEFAULT_SCHEDULE)
   );
   const [customTemplates, setCustomTemplates] = useState<OffHoursTemplate[]>(
     []
@@ -148,8 +406,30 @@ export function SettingsPage({ user }: Props) {
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateNotice, setTemplateNotice] = useState<string | null>(null);
   const [geminiModels, setGeminiModels] = useState<string[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [savedBanner, setSavedBanner] = useState(false);
+
+  // Estado de expansão estilo dropdown (clique fixa aberto; passar mouse expande suavemente)
+  const [pinnedBlocks, setPinnedBlocks] = useState<Record<BlockId, boolean>>({
+    provider: false,
+    style: false,
+    behavior: false,
+    businessHours: false,
+    vision: false,
+    audio: false,
+    antiBan: false,
+  });
+  const [hoveredBlock, setHoveredBlock] = useState<BlockId | null>(null);
+  const [hoverExpandEnabled, setHoverExpandEnabled] = useState(true);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  // Estado de salvamento individual e geral
+  const [savingBlock, setSavingBlock] = useState<BlockId | null>(null);
+  const [justSavedBlocks, setJustSavedBlocks] = useState<
+    Partial<Record<BlockId, boolean>>
+  >({});
+  const [savingAll, setSavingAll] = useState(false);
+  const [savedAllBanner, setSavedAllBanner] = useState(false);
+
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
@@ -178,10 +458,20 @@ export function SettingsPage({ user }: Props) {
         aiHealth: AiHealth;
         businessHoursStatus?: BusinessHoursStatus;
       }>('/settings');
-      setSettings(data.settings);
+      const parsedSchedule = parseScheduleSafe(
+        data.settings.businessHoursScheduleJson
+      );
+      const canonicalScheduleJson = JSON.stringify(parsedSchedule);
+      const normalizedSettings: AppSettings = {
+        ...data.settings,
+        businessHoursScheduleJson: canonicalScheduleJson,
+      };
+      setSettings(normalizedSettings);
+      setSavedSettings(normalizedSettings);
       setAiHealth(data.aiHealth);
       setBusinessHoursStatus(data.businessHoursStatus || null);
-      setSchedule(parseScheduleSafe(data.settings.businessHoursScheduleJson));
+      setSchedule(parsedSchedule);
+      setSavedScheduleJson(canonicalScheduleJson);
       setCustomTemplates(
         parseOffHoursTemplatesSafe(data.settings.offHoursTemplatesJson)
       );
@@ -202,32 +492,207 @@ export function SettingsPage({ user }: Props) {
   useEffect(() => {
     void loadSettings();
     void loadGeminiModels();
+    return () => {
+      if (hoverOpenTimerRef.current) clearTimeout(hoverOpenTimerRef.current);
+      if (hoverCloseTimerRef.current) clearTimeout(hoverCloseTimerRef.current);
+    };
   }, []);
 
-  const persistSettings = async (
-    overrideTemplates?: OffHoursTemplate[]
-  ): Promise<boolean> => {
-    if (!settings) return false;
-    const templatesToSave = overrideTemplates ?? customTemplates;
-    const payload: AppSettings = {
-      ...settings,
-      businessHoursScheduleJson: JSON.stringify(schedule),
-      offHoursTemplatesJson: JSON.stringify(templatesToSave),
+  // Contagem de alterações por bloco em tempo real
+  const currentScheduleJson = useMemo(() => JSON.stringify(schedule), [schedule]);
+
+  const blockChangedCounts = useMemo<Record<BlockId, number>>(() => {
+    const counts: Record<BlockId, number> = {
+      provider: 0,
+      style: 0,
+      behavior: 0,
+      businessHours: 0,
+      vision: 0,
+      audio: 0,
+      antiBan: 0,
     };
+    if (!settings || !savedSettings) return counts;
+
+    for (const blockId of ALL_BLOCK_IDS) {
+      let changed = 0;
+      for (const key of BLOCK_KEYS[blockId]) {
+        if (key === 'businessHoursScheduleJson') {
+          if (currentScheduleJson !== savedScheduleJson) {
+            changed += 1;
+          }
+        } else if (normalizeVal(settings[key]) !== normalizeVal(savedSettings[key])) {
+          changed += 1;
+        }
+      }
+      counts[blockId] = changed;
+    }
+    return counts;
+  }, [settings, savedSettings, currentScheduleJson, savedScheduleJson]);
+
+  const dirtyBlocks = useMemo(
+    () => ALL_BLOCK_IDS.filter((id) => blockChangedCounts[id] > 0),
+    [blockChangedCounts]
+  );
+
+  const totalChangedFields = useMemo(
+    () =>
+      ALL_BLOCK_IDS.reduce((acc, id) => acc + blockChangedCounts[id], 0),
+    [blockChangedCounts]
+  );
+
+  const buildPayloadForBlocks = (
+    blockIds: BlockId[]
+  ): Partial<AppSettings> => {
+    if (!settings) return {};
+    const payload: Record<string, unknown> = {};
+    for (const blockId of blockIds) {
+      for (const key of BLOCK_KEYS[blockId]) {
+        if (key === 'businessHoursScheduleJson') {
+          payload[key] = currentScheduleJson;
+        } else {
+          payload[key] = settings[key];
+        }
+      }
+    }
+    return payload as Partial<AppSettings>;
+  };
+
+  /**
+   * Salva somente os campos pertencentes aos blocos informados,
+   * preservando intactas as alterações não salvas nos demais blocos.
+   */
+  const persistBlocks = async (blockIds: BlockId[]): Promise<boolean> => {
+    if (!settings || blockIds.length === 0) return false;
+    const payload = buildPayloadForBlocks(blockIds);
     const res = await api.put<{
       settings: AppSettings;
       aiHealth: AiHealth;
       businessHoursStatus?: BusinessHoursStatus;
     }>('/settings', payload);
-    setSettings(res.settings);
+
+    const updatedFromServer = res.settings;
+    const parsedServerSchedule = parseScheduleSafe(
+      updatedFromServer.businessHoursScheduleJson
+    );
+    const canonicalServerScheduleJson = JSON.stringify(parsedServerSchedule);
+
+    const keysUpdated = new Set<keyof AppSettings>();
+    for (const id of blockIds) {
+      for (const k of BLOCK_KEYS[id]) keysUpdated.add(k);
+    }
+
+    setSavedSettings((prev) => {
+      const base = prev || updatedFromServer;
+      const next: AppSettings = { ...base };
+      for (const k of keysUpdated) {
+        if (k === 'businessHoursScheduleJson') {
+          next.businessHoursScheduleJson = canonicalServerScheduleJson;
+        } else {
+          (next as unknown as Record<string, unknown>)[k] =
+            updatedFromServer[k];
+        }
+      }
+      return next;
+    });
+
+    setSettings((prev) => {
+      if (!prev) return updatedFromServer;
+      const next: AppSettings = { ...prev };
+      for (const k of keysUpdated) {
+        if (k === 'businessHoursScheduleJson') {
+          next.businessHoursScheduleJson = canonicalServerScheduleJson;
+        } else {
+          (next as unknown as Record<string, unknown>)[k] =
+            updatedFromServer[k];
+        }
+      }
+      return next;
+    });
+
+    if (blockIds.includes('businessHours')) {
+      setSchedule(parsedServerSchedule);
+      setSavedScheduleJson(canonicalServerScheduleJson);
+    }
+
     setAiHealth(res.aiHealth);
     setBusinessHoursStatus(res.businessHoursStatus || null);
-    setSchedule(parseScheduleSafe(res.settings.businessHoursScheduleJson));
-    setCustomTemplates(
-      parseOffHoursTemplatesSafe(res.settings.offHoursTemplatesJson)
-    );
-    void loadGeminiModels();
+
+    if (blockIds.includes('provider')) {
+      void loadGeminiModels();
+    }
     return true;
+  };
+
+  const handleSaveSingleBlock = async (blockId: BlockId) => {
+    if (!settings || blockChangedCounts[blockId] === 0) return;
+    setSavingBlock(blockId);
+    try {
+      await persistBlocks([blockId]);
+      setJustSavedBlocks((prev) => ({ ...prev, [blockId]: true }));
+      setTimeout(() => {
+        setJustSavedBlocks((prev) => ({ ...prev, [blockId]: false }));
+      }, 3000);
+    } catch (err) {
+      alert(
+        err instanceof Error ? err.message : 'Erro ao salvar este bloco.'
+      );
+    } finally {
+      setSavingBlock(null);
+    }
+  };
+
+  const handleResetSingleBlock = (blockId: BlockId) => {
+    if (!settings || !savedSettings) return;
+    setSettings((prev) => {
+      if (!prev) return prev;
+      const next: AppSettings = { ...prev };
+      for (const k of BLOCK_KEYS[blockId]) {
+        (next as unknown as Record<string, unknown>)[k] = savedSettings[k];
+      }
+      return next;
+    });
+    if (blockId === 'businessHours') {
+      setSchedule(parseScheduleSafe(savedScheduleJson));
+    }
+  };
+
+  const handleSaveAll = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!settings || dirtyBlocks.length === 0) return;
+    setSavingAll(true);
+    setSavedAllBanner(false);
+    try {
+      const blocksToSave = [...dirtyBlocks];
+      await persistBlocks(blocksToSave);
+      setSavedAllBanner(true);
+      setTimeout(() => setSavedAllBanner(false), 3500);
+    } catch (err) {
+      alert(
+        err instanceof Error ? err.message : 'Erro ao salvar configurações.'
+      );
+    } finally {
+      setSavingAll(false);
+    }
+  };
+
+  const persistCustomTemplatesOnly = async (
+    nextList: OffHoursTemplate[]
+  ): Promise<void> => {
+    const serialized = JSON.stringify(nextList);
+    const res = await api.put<{
+      settings: AppSettings;
+      aiHealth: AiHealth;
+      businessHoursStatus?: BusinessHoursStatus;
+    }>('/settings', { offHoursTemplatesJson: serialized });
+
+    const serverJson = res.settings.offHoursTemplatesJson || serialized;
+    setCustomTemplates(parseOffHoursTemplatesSafe(serverJson));
+    setSavedSettings((prev) =>
+      prev ? { ...prev, offHoursTemplatesJson: serverJson } : prev
+    );
+    setSettings((prev) =>
+      prev ? { ...prev, offHoursTemplatesJson: serverJson } : prev
+    );
   };
 
   const handleSaveCustomTemplate = async () => {
@@ -262,7 +727,7 @@ export function SettingsPage({ user }: Props) {
                 text: cleanText,
               },
             ];
-      await persistSettings(nextList);
+      await persistCustomTemplatesOnly(nextList);
       setNewTemplateName('');
       setTemplateNotice(
         existingIdx >= 0
@@ -272,7 +737,9 @@ export function SettingsPage({ user }: Props) {
       setTimeout(() => setTemplateNotice(null), 3500);
     } catch (err) {
       alert(
-        err instanceof Error ? err.message : 'Erro ao salvar modelo personalizado.'
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar modelo personalizado.'
       );
     } finally {
       setSavingTemplate(false);
@@ -284,7 +751,7 @@ export function SettingsPage({ user }: Props) {
     setSavingTemplate(true);
     try {
       const nextList = customTemplates.filter((t) => t.id !== tpl.id);
-      await persistSettings(nextList);
+      await persistCustomTemplatesOnly(nextList);
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Erro ao excluir modelo.');
     } finally {
@@ -295,7 +762,9 @@ export function SettingsPage({ user }: Props) {
   const applySchedulePreset = (preset: 'commercial' | 'lunch' | 'saturday') => {
     const next: WeeklyBusinessHours = structuredClone(DEFAULT_SCHEDULE);
     const workDays =
-      preset === 'saturday' ? ['1', '2', '3', '4', '5', '6'] : ['1', '2', '3', '4', '5'];
+      preset === 'saturday'
+        ? ['1', '2', '3', '4', '5', '6']
+        : ['1', '2', '3', '4', '5'];
     for (const d of DAY_LIST) {
       if (workDays.includes(d.key)) {
         next[d.key] = {
@@ -377,28 +846,13 @@ export function SettingsPage({ user }: Props) {
     });
   };
 
-  const handleSave = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!settings) return;
-    setSaving(true);
-    setSavedBanner(false);
-    try {
-      await persistSettings();
-      setSavedBanner(true);
-      setTimeout(() => setSavedBanner(false), 3500);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Erro ao salvar configurações.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleTestAi = async () => {
     setTesting(true);
     setTestResult(null);
     try {
-      // Salva automaticamente as alterações (ex: chave recém-colada) antes de testar
-      await persistSettings();
+      if (blockChangedCounts.provider > 0) {
+        await persistBlocks(['provider']);
+      }
       const res = await api.post<{
         ok: boolean;
         reply?: string;
@@ -423,7 +877,9 @@ export function SettingsPage({ user }: Props) {
     const formData = new FormData();
     formData.append('image', file);
     try {
-      await persistSettings();
+      if (blockChangedCounts.vision > 0) {
+        await persistBlocks(['vision']);
+      }
       const res = await api.post<{
         ok: boolean;
         description?: string;
@@ -453,7 +909,9 @@ export function SettingsPage({ user }: Props) {
     const formData = new FormData();
     formData.append('audio', file);
     try {
-      await persistSettings();
+      if (blockChangedCounts.audio > 0) {
+        await persistBlocks(['audio']);
+      }
       const res = await api.post<{
         ok: boolean;
         transcript?: string;
@@ -475,6 +933,69 @@ export function SettingsPage({ user }: Props) {
     }
   };
 
+  // Controle suave de hover + clique dos dropdowns
+  const handleTogglePin = (id: BlockId) => {
+    if (hoverOpenTimerRef.current) clearTimeout(hoverOpenTimerRef.current);
+    if (hoverCloseTimerRef.current) clearTimeout(hoverCloseTimerRef.current);
+    setPinnedBlocks((prev) => {
+      const nextPinned = !prev[id];
+      if (!nextPinned && hoveredBlock === id) {
+        setHoveredBlock(null);
+      }
+      return { ...prev, [id]: nextPinned };
+    });
+  };
+
+  const handleCardMouseEnter = (id: BlockId) => {
+    if (!hoverExpandEnabled) return;
+    if (hoverCloseTimerRef.current) {
+      clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    if (hoverOpenTimerRef.current) {
+      clearTimeout(hoverOpenTimerRef.current);
+    }
+    hoverOpenTimerRef.current = window.setTimeout(() => {
+      setHoveredBlock(id);
+    }, 120);
+  };
+
+  const handleCardMouseLeave = (id: BlockId) => {
+    if (hoverOpenTimerRef.current) {
+      clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoveredBlock === id) {
+      hoverCloseTimerRef.current = window.setTimeout(() => {
+        setHoveredBlock((cur) => (cur === id ? null : cur));
+      }, 220);
+    }
+  };
+
+  const handleBlockInteract = (id: BlockId) => {
+    // Se o usuário clicar/digitar dentro do bloco aberto por hover, fixa aberto para não fechar ao mover o mouse
+    if (!pinnedBlocks[id]) {
+      setPinnedBlocks((prev) => ({ ...prev, [id]: true }));
+    }
+  };
+
+  const isAnyExpanded = ALL_BLOCK_IDS.some(
+    (id) => pinnedBlocks[id] || hoveredBlock === id
+  );
+
+  const handleExpandAll = () => {
+    const next = {} as Record<BlockId, boolean>;
+    for (const id of ALL_BLOCK_IDS) next[id] = true;
+    setPinnedBlocks(next);
+  };
+
+  const handleCollapseAll = () => {
+    const next = {} as Record<BlockId, boolean>;
+    for (const id of ALL_BLOCK_IDS) next[id] = false;
+    setPinnedBlocks(next);
+    setHoveredBlock(null);
+  };
+
   if (!settings) {
     return (
       <div className="p-8 text-center text-sm text-slate-400">
@@ -483,38 +1004,125 @@ export function SettingsPage({ user }: Props) {
     );
   }
 
+  // Resumos dinâmicos para cada bloco fechado
+  const providerSummary =
+    settings.aiProvider === 'gemini'
+      ? `Google Gemini • Modelo: ${settings.geminiModel || 'não definido'} • Chave: ${settings.geminiApiKey ? 'configurada' : 'pendente'} • Limite: ${settings.dailyAiRequestLimit || 250}/dia`
+      : `Ollama Local • ${settings.ollamaModel || 'llama3.2'} (${settings.ollamaBaseUrl}) • Limite: ${settings.dailyAiRequestLimit || 250}/dia`;
+
+  const toneLabel =
+    RESPONSE_TONE_OPTIONS.find((o) => o.value === settings.responseTone)
+      ?.label || 'Consultivo';
+  const flexLabel =
+    TRAINING_FLEXIBILITY_OPTIONS.find(
+      (o) => o.value === settings.trainingFlexibility
+    )?.label || 'Equilibrada';
+  const lengthLabel =
+    RESPONSE_LENGTH_OPTIONS.find((o) => o.value === settings.responseLength)
+      ?.label || 'Médio';
+  const emojiLabel =
+    EMOJI_STYLE_OPTIONS.find((o) => o.value === settings.emojiStyle)?.label ||
+    'Leve';
+  const styleSummary = `Tom: ${toneLabel} • Flexibilidade: ${flexLabel} • Tamanho: ${lengthLabel} • Emojis: ${emojiLabel}`;
+
+  const behaviorSummary = `Pausa ao enviar manual: ${settings.autoPauseOnManualSend ? 'Ativa' : 'Inativa'} • Resumo automático IA: ${settings.autoSummarizeConversations ? 'Ativo' : 'Inativo'}`;
+
+  const activeDaysCount = DAY_LIST.filter(
+    (d) => schedule[d.key]?.enabled
+  ).length;
+  const businessHoursSummary = !settings.businessHoursEnabled
+    ? 'Funcionamento 24/7 — IA responde em qualquer dia e horário'
+    : `${settings.businessHoursMode === 'INVERSE_AFTER_HOURS' ? 'Atendimento Inverso' : 'Horário Comercial'} • ${activeDaysCount} dia(s) configurado(s) • Ação fora: ${settings.offHoursAction === 'SEND_MESSAGE' ? 'Mensagem específica' : 'Pausa silenciosa'}`;
+
+  const visionSummary = !canUseVision
+    ? 'Módulo bloqueado pelo administrador para esta conta'
+    : settings.enableImageReading
+      ? `Ativado • Modelo: ${settings.geminiVisionModel || 'Padrão principal'}`
+      : 'Desativado — ative para ler comprovantes Pix, fotos e prints automaticamente';
+
+  const audioSummary = !canUseAudio
+    ? 'Módulo bloqueado pelo administrador para esta conta'
+    : settings.enableAudioTranscription
+      ? `Ativado • Modelo: ${settings.geminiAudioModel || 'Padrão principal'}`
+      : 'Desativado — ative para transcrever e entender mensagens de voz automaticamente';
+
+  const antiBanSummary = `Intervalo ${settings.defaultMinDelaySec}s–${settings.defaultMaxDelaySec}s • Lote de ${settings.defaultBatchSize} msgs • Pausa de ${settings.defaultBatchPauseMin} min`;
+
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-white">
-          Configurações de IA &amp; Automação
-        </h2>
-        <p className="text-sm text-slate-400">
-          Escolha entre Google Gemini API (Free Tier) ou Ollama rodando localmente 100% grátis.
-        </p>
+    <div className="mx-auto max-w-4xl space-y-5 pb-24">
+      {/* Cabeçalho da página + Controles de visualização */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-white">
+            Configurações de IA &amp; Automação
+          </h2>
+          <p className="text-sm text-slate-400">
+            Passe o mouse ou clique em cada bloco para expandir e salvar individualmente — ou salve tudo ao final.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setHoverExpandEnabled((v) => {
+                if (v) setHoveredBlock(null);
+                return !v;
+              });
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              hoverExpandEnabled
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
+            }`}
+            title="Expandir blocos automaticamente ao passar o mouse"
+          >
+            <MousePointerClick className="h-3.5 w-3.5" />
+            Expandir ao passar mouse: {hoverExpandEnabled ? 'Sim' : 'Não'}
+          </button>
+
+          <button
+            type="button"
+            onClick={isAnyExpanded ? handleCollapseAll : handleExpandAll}
+            className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white"
+          >
+            {isAnyExpanded ? 'Recolher todos' : 'Expandir todos'}
+          </button>
+        </div>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-6">
-        {/* Provedor de IA */}
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-          <div className="mb-4 flex items-center justify-between">
-            <h3 className="flex items-center gap-2 text-base font-bold text-white">
-              <Cpu className="h-5 w-5 text-emerald-400" />
-              Provedor de Inteligência Artificial
-            </h3>
-            {aiHealth && (
+      <form onSubmit={handleSaveAll} className="space-y-3.5">
+        {/* 1. Provedor de IA */}
+        <SettingsAccordionBlock
+          id="provider"
+          icon={<Cpu className="h-5 w-5 text-emerald-400" />}
+          title="Provedor de Inteligência Artificial"
+          summary={providerSummary}
+          badge={
+            aiHealth ? (
               <span
-                className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                   aiHealth.ready
                     ? 'bg-emerald-500/15 text-emerald-300'
                     : 'bg-amber-500/15 text-amber-300'
                 }`}
               >
-                {aiHealth.ready ? 'Motor Pronto' : 'Atenção Necessária'}
+                {aiHealth.ready ? 'Motor Pronto' : 'Atenção'}
               </span>
-            )}
-          </div>
-
+            ) : undefined
+          }
+          isExpanded={pinnedBlocks.provider || hoveredBlock === 'provider'}
+          isPinned={pinnedBlocks.provider}
+          changedCount={blockChangedCounts.provider}
+          isSaving={savingBlock === 'provider' || savingAll}
+          justSaved={Boolean(justSavedBlocks.provider)}
+          onTogglePin={() => handleTogglePin('provider')}
+          onMouseEnter={() => handleCardMouseEnter('provider')}
+          onMouseLeave={() => handleCardMouseLeave('provider')}
+          onFocusOrInteract={() => handleBlockInteract('provider')}
+          onSaveBlock={() => void handleSaveSingleBlock('provider')}
+          onResetBlock={() => handleResetSingleBlock('provider')}
+        >
           <div className="grid gap-3 sm:grid-cols-2">
             <button
               type="button"
@@ -554,7 +1162,7 @@ export function SettingsPage({ user }: Props) {
           </div>
 
           {settings.aiProvider === 'gemini' ? (
-            <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <label className="text-xs font-medium text-slate-400">
@@ -624,7 +1232,7 @@ export function SettingsPage({ user }: Props) {
               </div>
             </div>
           ) : (
-            <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-400">
                   URL do Ollama Local
@@ -655,10 +1263,10 @@ export function SettingsPage({ user }: Props) {
           )}
 
           {aiHealth && (
-            <p className="mt-3 text-xs text-slate-400">{aiHealth.details}</p>
+            <p className="text-xs text-slate-400">{aiHealth.details}</p>
           )}
 
-          <div className="mt-4 max-w-xs">
+          <div className="max-w-xs">
             <label className="mb-1 block text-xs font-medium text-slate-400">
               Limite Diário de Referência (barra lateral de uso da IA)
             </label>
@@ -676,7 +1284,7 @@ export function SettingsPage({ user }: Props) {
             />
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={handleTestAi}
@@ -698,24 +1306,34 @@ export function SettingsPage({ user }: Props) {
               </span>
             )}
           </div>
-        </div>
+        </SettingsAccordionBlock>
 
-        {/* Estilo, Tonalidade e Flexibilidade das Respostas (Geral) */}
-        <div className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h3 className="flex items-center gap-2 text-base font-bold text-white">
-                <SlidersHorizontal className="h-5 w-5 text-emerald-400" />
-                Estilo, Tonalidade e Flexibilidade das Respostas (Geral)
-              </h3>
-              <p className="mt-1 text-xs text-slate-400">
-                Define o padrão de como a IA escreve e o quanto ela pode adaptar os exemplos de treinamento mantendo 100% da assertividade das informações.
-              </p>
-            </div>
-            <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-[11px] font-semibold text-emerald-300">
-              Padrão Geral da Conta
+        {/* 2. Estilo, Tonalidade e Flexibilidade das Respostas (Geral) */}
+        <SettingsAccordionBlock
+          id="style"
+          icon={<SlidersHorizontal className="h-5 w-5 text-emerald-400" />}
+          title="Estilo, Tonalidade e Flexibilidade das Respostas"
+          summary={styleSummary}
+          badge={
+            <span className="hidden rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300 sm:inline-block">
+              Padrão Geral
             </span>
-          </div>
+          }
+          isExpanded={pinnedBlocks.style || hoveredBlock === 'style'}
+          isPinned={pinnedBlocks.style}
+          changedCount={blockChangedCounts.style}
+          isSaving={savingBlock === 'style' || savingAll}
+          justSaved={Boolean(justSavedBlocks.style)}
+          onTogglePin={() => handleTogglePin('style')}
+          onMouseEnter={() => handleCardMouseEnter('style')}
+          onMouseLeave={() => handleCardMouseLeave('style')}
+          onFocusOrInteract={() => handleBlockInteract('style')}
+          onSaveBlock={() => void handleSaveSingleBlock('style')}
+          onResetBlock={() => handleResetSingleBlock('style')}
+        >
+          <p className="text-xs text-slate-400">
+            Define o padrão de como a IA escreve e o quanto ela pode adaptar os exemplos de treinamento mantendo 100% da assertividade das informações.
+          </p>
 
           {/* Flexibilidade nos Exemplos de Treinamento */}
           <div className="space-y-2">
@@ -784,7 +1402,9 @@ export function SettingsPage({ user }: Props) {
                         : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
                     }`}
                   >
-                    <p className="text-xs font-semibold text-white">{opt.label}</p>
+                    <p className="text-xs font-semibold text-white">
+                      {opt.label}
+                    </p>
                     <p className="mt-0.5 text-[11px] text-slate-400">
                       {opt.shortDesc}
                     </p>
@@ -881,14 +1501,26 @@ export function SettingsPage({ user }: Props) {
           <p className="rounded-xl border border-sky-500/20 bg-sky-500/5 px-3.5 py-2.5 text-[11px] text-sky-200">
             <strong>Dica:</strong> Você pode sobrescrever a tonalidade, a flexibilidade de treinamento, o tamanho e os emojis individualmente por <strong>Tag, Fluxo ou Contato</strong> em <em>Fluxos &amp; Personas IA</em> (basta editar a regra desejada).
           </p>
-        </div>
+        </SettingsAccordionBlock>
 
-        {/* Comportamento da Automação */}
-        <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-          <h3 className="text-base font-bold text-white">
-            Comportamento do Atendimento
-          </h3>
-
+        {/* 3. Comportamento da Automação */}
+        <SettingsAccordionBlock
+          id="behavior"
+          icon={<Bot className="h-5 w-5 text-emerald-400" />}
+          title="Comportamento do Atendimento"
+          summary={behaviorSummary}
+          isExpanded={pinnedBlocks.behavior || hoveredBlock === 'behavior'}
+          isPinned={pinnedBlocks.behavior}
+          changedCount={blockChangedCounts.behavior}
+          isSaving={savingBlock === 'behavior' || savingAll}
+          justSaved={Boolean(justSavedBlocks.behavior)}
+          onTogglePin={() => handleTogglePin('behavior')}
+          onMouseEnter={() => handleCardMouseEnter('behavior')}
+          onMouseLeave={() => handleCardMouseLeave('behavior')}
+          onFocusOrInteract={() => handleBlockInteract('behavior')}
+          onSaveBlock={() => void handleSaveSingleBlock('behavior')}
+          onResetBlock={() => handleResetSingleBlock('behavior')}
+        >
           <label className="flex cursor-pointer items-start gap-3 text-sm">
             <input
               type="checkbox"
@@ -932,22 +1564,17 @@ export function SettingsPage({ user }: Props) {
               </p>
             </div>
           </label>
-        </div>
+        </SettingsAccordionBlock>
 
-        {/* Horário de Trabalho & Atendimento Fora do Expediente */}
-        <div className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="flex items-center gap-2 text-base font-bold text-white">
-                <Clock className="h-5 w-5 text-emerald-400" />
-                Horário de Trabalho &amp; Pausas Programadas
-              </h3>
-              <p className="mt-1 text-xs text-slate-400">
-                Defina os dias e intervalos de expediente para não rodar 24/7 — escolha pausar silenciosamente, enviar aviso personalizado (ex: horário ou contato do NOC) ou ativar o modo de atendimento inverso.
-              </p>
-            </div>
+        {/* 4. Horário de Trabalho & Atendimento Fora do Expediente */}
+        <SettingsAccordionBlock
+          id="businessHours"
+          icon={<Clock className="h-5 w-5 text-emerald-400" />}
+          title="Horário de Trabalho & Pausas Programadas"
+          summary={businessHoursSummary}
+          badge={
             <span
-              className={`rounded-full px-3 py-1 text-xs font-semibold ${
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                 !settings.businessHoursEnabled
                   ? 'bg-slate-800 text-slate-300'
                   : businessHoursStatus?.aiAllowedNow
@@ -956,12 +1583,29 @@ export function SettingsPage({ user }: Props) {
               }`}
             >
               {!settings.businessHoursEnabled
-                ? '24/7 (Sempre ativo)'
+                ? '24/7'
                 : businessHoursStatus?.aiAllowedNow
-                  ? 'IA Ativa agora'
-                  : 'Fora do horário ativo'}
+                  ? 'IA Ativa'
+                  : 'Fora do horário'}
             </span>
-          </div>
+          }
+          isExpanded={
+            pinnedBlocks.businessHours || hoveredBlock === 'businessHours'
+          }
+          isPinned={pinnedBlocks.businessHours}
+          changedCount={blockChangedCounts.businessHours}
+          isSaving={savingBlock === 'businessHours' || savingAll}
+          justSaved={Boolean(justSavedBlocks.businessHours)}
+          onTogglePin={() => handleTogglePin('businessHours')}
+          onMouseEnter={() => handleCardMouseEnter('businessHours')}
+          onMouseLeave={() => handleCardMouseLeave('businessHours')}
+          onFocusOrInteract={() => handleBlockInteract('businessHours')}
+          onSaveBlock={() => void handleSaveSingleBlock('businessHours')}
+          onResetBlock={() => handleResetSingleBlock('businessHours')}
+        >
+          <p className="text-xs text-slate-400">
+            Defina os dias e intervalos de expediente para não rodar 24/7 — escolha pausar silenciosamente, enviar aviso personalizado (ex: horário ou contato do NOC) ou ativar o modo de atendimento inverso.
+          </p>
 
           {businessHoursStatus && settings.businessHoursEnabled && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-3.5 py-2.5 text-xs text-slate-300">
@@ -1265,7 +1909,9 @@ export function SettingsPage({ user }: Props) {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-slate-300">
                         Mensagem específica (aceita{' '}
-                        <code className="text-emerald-300">{'{{primeiro_nome}}'}</code>{' '}
+                        <code className="text-emerald-300">
+                          {'{{primeiro_nome}}'}
+                        </code>{' '}
                         e <code className="text-emerald-300">{'{{nome}}'}</code>)
                       </label>
                       <div className="flex flex-wrap gap-1.5">
@@ -1404,33 +2050,54 @@ export function SettingsPage({ user }: Props) {
               </div>
             </div>
           )}
-        </div>
+        </SettingsAccordionBlock>
 
-        {/* Módulo de Leitura de Imagens (Visão IA) */}
-        <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="flex items-center gap-2 text-base font-bold text-white">
-              <Eye className="h-5 w-5 text-emerald-400" />
-              Módulo de Leitura de Imagens (Visão IA)
-            </h3>
+        {/* 5. Módulo de Leitura de Imagens (Visão IA) */}
+        <SettingsAccordionBlock
+          id="vision"
+          icon={<Eye className="h-5 w-5 text-emerald-400" />}
+          title="Módulo de Leitura de Imagens (Visão IA)"
+          summary={visionSummary}
+          badge={
             <span
-              className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                settings.enableImageReading
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : 'bg-slate-800 text-slate-400'
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                !canUseVision
+                  ? 'bg-amber-500/15 text-amber-300'
+                  : settings.enableImageReading
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-slate-800 text-slate-400'
               }`}
             >
-              {settings.enableImageReading ? 'Ativado' : 'Desativado'}
+              {!canUseVision
+                ? 'Bloqueado'
+                : settings.enableImageReading
+                  ? 'Ativado'
+                  : 'Desativado'}
             </span>
-          </div>
-
+          }
+          isExpanded={pinnedBlocks.vision || hoveredBlock === 'vision'}
+          isPinned={pinnedBlocks.vision}
+          changedCount={blockChangedCounts.vision}
+          isSaving={savingBlock === 'vision' || savingAll}
+          justSaved={Boolean(justSavedBlocks.vision)}
+          onTogglePin={() => handleTogglePin('vision')}
+          onMouseEnter={() => handleCardMouseEnter('vision')}
+          onMouseLeave={() => handleCardMouseLeave('vision')}
+          onFocusOrInteract={() => handleBlockInteract('vision')}
+          onSaveBlock={() => void handleSaveSingleBlock('vision')}
+          onResetBlock={() => handleResetSingleBlock('vision')}
+        >
           {!canUseVision && (
             <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
               Este módulo está bloqueado pelo administrador para a sua conta. Solicite liberação em seu plano.
             </p>
           )}
 
-          <label className={`flex items-start gap-3 text-sm ${canUseVision ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}>
+          <label
+            className={`flex items-start gap-3 text-sm ${
+              canUseVision ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'
+            }`}
+          >
             <input
               type="checkbox"
               disabled={!canUseVision}
@@ -1536,7 +2203,9 @@ export function SettingsPage({ user }: Props) {
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700">
               <ImageIcon className="h-3.5 w-3.5 text-emerald-400" />
-              {testingVision ? 'Analisando imagem...' : 'Testar Leitura com uma Imagem'}
+              {testingVision
+                ? 'Analisando imagem...'
+                : 'Testar Leitura com uma Imagem'}
               <input
                 type="file"
                 accept="image/*"
@@ -1546,7 +2215,7 @@ export function SettingsPage({ user }: Props) {
               />
             </label>
             <span className="text-[11px] text-slate-500">
-              Salve as configurações antes de testar um modelo novo.
+              Alterações deste bloco são salvas automaticamente ao testar.
             </span>
           </div>
 
@@ -1572,33 +2241,54 @@ export function SettingsPage({ user }: Props) {
               )}
             </div>
           )}
-        </div>
+        </SettingsAccordionBlock>
 
-        {/* Módulo de Transcrição de Áudios (Áudio IA) */}
-        <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="flex items-center gap-2 text-base font-bold text-white">
-              <Mic className="h-5 w-5 text-emerald-400" />
-              Módulo de Transcrição de Áudios (Áudio IA)
-            </h3>
+        {/* 6. Módulo de Transcrição de Áudios (Áudio IA) */}
+        <SettingsAccordionBlock
+          id="audio"
+          icon={<Mic className="h-5 w-5 text-emerald-400" />}
+          title="Módulo de Transcrição de Áudios (Áudio IA)"
+          summary={audioSummary}
+          badge={
             <span
-              className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                settings.enableAudioTranscription
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : 'bg-slate-800 text-slate-400'
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                !canUseAudio
+                  ? 'bg-amber-500/15 text-amber-300'
+                  : settings.enableAudioTranscription
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-slate-800 text-slate-400'
               }`}
             >
-              {settings.enableAudioTranscription ? 'Ativado' : 'Desativado'}
+              {!canUseAudio
+                ? 'Bloqueado'
+                : settings.enableAudioTranscription
+                  ? 'Ativado'
+                  : 'Desativado'}
             </span>
-          </div>
-
+          }
+          isExpanded={pinnedBlocks.audio || hoveredBlock === 'audio'}
+          isPinned={pinnedBlocks.audio}
+          changedCount={blockChangedCounts.audio}
+          isSaving={savingBlock === 'audio' || savingAll}
+          justSaved={Boolean(justSavedBlocks.audio)}
+          onTogglePin={() => handleTogglePin('audio')}
+          onMouseEnter={() => handleCardMouseEnter('audio')}
+          onMouseLeave={() => handleCardMouseLeave('audio')}
+          onFocusOrInteract={() => handleBlockInteract('audio')}
+          onSaveBlock={() => void handleSaveSingleBlock('audio')}
+          onResetBlock={() => handleResetSingleBlock('audio')}
+        >
           {!canUseAudio && (
             <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
               Este módulo está bloqueado pelo administrador para a sua conta. Solicite liberação em seu plano.
             </p>
           )}
 
-          <label className={`flex items-start gap-3 text-sm ${canUseAudio ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}>
+          <label
+            className={`flex items-start gap-3 text-sm ${
+              canUseAudio ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'
+            }`}
+          >
             <input
               type="checkbox"
               disabled={!canUseAudio}
@@ -1702,7 +2392,9 @@ export function SettingsPage({ user }: Props) {
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700">
               <Mic className="h-3.5 w-3.5 text-emerald-400" />
-              {testingAudio ? 'Transcrevendo áudio...' : 'Testar Transcrição com um Áudio'}
+              {testingAudio
+                ? 'Transcrevendo áudio...'
+                : 'Testar Transcrição com um Áudio'}
               <input
                 type="file"
                 accept="audio/*,.ogg,.opus,.mp3,.wav,.m4a,.webm"
@@ -1738,14 +2430,26 @@ export function SettingsPage({ user }: Props) {
               )}
             </div>
           )}
-        </div>
+        </SettingsAccordionBlock>
 
-        {/* Padrões Anti-Ban */}
-        <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-          <h3 className="flex items-center gap-2 text-base font-bold text-white">
-            <ShieldAlert className="h-5 w-5 text-amber-400" />
-            Padrões Anti-Bloqueio para Novas Campanhas
-          </h3>
+        {/* 7. Padrões Anti-Ban */}
+        <SettingsAccordionBlock
+          id="antiBan"
+          icon={<ShieldAlert className="h-5 w-5 text-amber-400" />}
+          title="Padrões Anti-Bloqueio para Novas Campanhas"
+          summary={antiBanSummary}
+          isExpanded={pinnedBlocks.antiBan || hoveredBlock === 'antiBan'}
+          isPinned={pinnedBlocks.antiBan}
+          changedCount={blockChangedCounts.antiBan}
+          isSaving={savingBlock === 'antiBan' || savingAll}
+          justSaved={Boolean(justSavedBlocks.antiBan)}
+          onTogglePin={() => handleTogglePin('antiBan')}
+          onMouseEnter={() => handleCardMouseEnter('antiBan')}
+          onMouseLeave={() => handleCardMouseLeave('antiBan')}
+          onFocusOrInteract={() => handleBlockInteract('antiBan')}
+          onSaveBlock={() => void handleSaveSingleBlock('antiBan')}
+          onResetBlock={() => handleResetSingleBlock('antiBan')}
+        >
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div>
               <label className="mb-1 block text-xs text-slate-400">
@@ -1818,27 +2522,68 @@ export function SettingsPage({ user }: Props) {
           </div>
 
           <ul className="space-y-1 rounded-xl border border-amber-500/20 bg-amber-500/5 p-4 text-xs text-slate-300">
-            <li>• <strong>Intervalo aleatório:</strong> Recomendado entre 45s e 120s (nunca um tempo fixo idêntico).</li>
-            <li>• <strong>Pausa em lotes:</strong> Pausa automática de 5 a 10 minutos a cada 15–20 mensagens.</li>
-            <li>• <strong>Aquecimento diário:</strong> Número novo: 20–30 disparos/dia na 1ª semana; número antigo: até 80–100/dia.</li>
-            <li>• <strong>Variação natural:</strong> Ative a variação com IA nas campanhas para evitar textos idênticos.</li>
+            <li>
+              • <strong>Intervalo aleatório:</strong> Recomendado entre 45s e 120s (nunca um tempo fixo idêntico).
+            </li>
+            <li>
+              • <strong>Pausa em lotes:</strong> Pausa automática de 5 a 10 minutos a cada 15–20 mensagens.
+            </li>
+            <li>
+              • <strong>Aquecimento diário:</strong> Número novo: 20–30 disparos/dia na 1ª semana; número antigo: até 80–100/dia.
+            </li>
+            <li>
+              • <strong>Variação natural:</strong> Ative a variação com IA nas campanhas para evitar textos idênticos.
+            </li>
           </ul>
-        </div>
+        </SettingsAccordionBlock>
 
-        <div className="flex items-center justify-end gap-3">
-          {savedBanner && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
-              <CheckCircle2 className="h-4 w-4" />
-              Configurações salvas!
-            </span>
-          )}
+        {/* Barra final: Salvar Todos + contador de blocos/configurações alteradas */}
+        <div
+          className={`sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-3.5 backdrop-blur-md transition ${
+            dirtyBlocks.length > 0
+              ? 'border-amber-500/45 bg-slate-950/95 shadow-xl shadow-black/40'
+              : 'border-slate-800 bg-slate-900/90'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            {savedAllBanner && dirtyBlocks.length === 0 ? (
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-400">
+                <CheckCircle2 className="h-4 w-4" />
+                Todas as alterações foram salvas!
+              </span>
+            ) : dirtyBlocks.length > 0 ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1 font-semibold text-amber-300">
+                  ● {dirtyBlocks.length}{' '}
+                  {dirtyBlocks.length === 1
+                    ? 'bloco alterado'
+                    : 'blocos alterados'}
+                </span>
+                <span className="text-slate-300">
+                  <strong>{totalChangedFields}</strong>{' '}
+                  {totalChangedFields === 1
+                    ? 'configuração sem salvar'
+                    : 'configurações sem salvar'}
+                </span>
+              </>
+            ) : (
+              <span className="text-slate-400">
+                Tudo salvo — nenhuma alteração pendente.
+              </span>
+            )}
+          </div>
+
           <button
             type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            disabled={savingAll || savingBlock !== null || dirtyBlocks.length === 0}
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Save className="h-4 w-4" />
-            {saving ? 'Salvando...' : 'Salvar Configurações'}
+            {savingAll
+              ? 'Salvando todos...'
+              : dirtyBlocks.length > 0
+                ? `Salvar Todos (${dirtyBlocks.length})`
+                : 'Salvar Todos'}
           </button>
         </div>
       </form>
