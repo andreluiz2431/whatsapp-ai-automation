@@ -1070,10 +1070,10 @@ export function ConversationsPage({
 
             {/* Alerta Amarelo dentro do Chat quando transferido para Humano */}
             {selectedConv.needsHumanAttention && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/40 bg-amber-500/15 px-5 py-2.5 text-xs">
-                <div className="flex items-center gap-2 text-amber-200">
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-                  <span>
+              <div className="flex flex-col gap-2 border-b border-amber-400/40 bg-amber-500/15 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                <div className="flex min-w-0 flex-1 items-start gap-2 text-amber-200 sm:items-center">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400 sm:mt-0" />
+                  <span className="min-w-0 break-words leading-snug">
                     <strong>Atenção Humana solicitada:</strong>{' '}
                     {selectedConv.humanAttentionReason ||
                       'Conversa redirecionada para um atendente humano.'}
@@ -1082,7 +1082,7 @@ export function ConversationsPage({
                 <button
                   type="button"
                   onClick={() => handleResolveAttention(selectedConv.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1 text-[11px] font-bold text-slate-950 transition hover:bg-amber-300"
+                  className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-bold text-slate-950 transition hover:bg-amber-300 sm:w-auto sm:py-1"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   Marcar como atendido
