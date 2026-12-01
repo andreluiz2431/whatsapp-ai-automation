@@ -888,6 +888,10 @@ export function SettingsPage({ user }: Props) {
         error?: string;
       }>('/settings/test-ai');
       setTestResult(res);
+      if (res.ok) {
+        void loadSettings();
+        void loadGroqModels();
+      }
     } catch (err) {
       setTestResult({
         ok: false,
@@ -1038,7 +1042,7 @@ export function SettingsPage({ user }: Props) {
     settings.aiProvider === 'gemini'
       ? `Google Gemini • Modelo: ${settings.geminiModel || 'não definido'} • Chave: ${settings.geminiApiKey ? 'configurada' : 'pendente'} • Limite: ${settings.dailyAiRequestLimit || 250}/dia`
       : settings.aiProvider === 'groq'
-        ? `Groq API (Free Tier) • Modelo: ${settings.groqModel || 'llama-3.3-70b-versatile'} • Chave: ${settings.groqApiKey ? 'configurada' : 'pendente'} • Limite: ${settings.dailyAiRequestLimit || 250}/dia`
+        ? `Groq API (Free Tier) • Modelo: ${settings.groqModel || 'openai/gpt-oss-120b'} • Chave: ${settings.groqApiKey ? 'configurada' : 'pendente'} • Limite: ${settings.dailyAiRequestLimit || 250}/dia`
         : `Ollama Local • ${settings.ollamaModel || 'llama3.2'} (${settings.ollamaBaseUrl}) • Limite: ${settings.dailyAiRequestLimit || 250}/dia`;
 
   const mainProviderLabel =
@@ -1093,7 +1097,7 @@ export function SettingsPage({ user }: Props) {
       key: 'aiProviderVision',
       label: 'Leitura de Imagens (Visão IA)',
       description:
-        'Análise de comprovantes, prints e fotos (Gemini, Groq Llama 4 Scout ou Ollama multimodal).',
+        'Análise de comprovantes, prints e fotos (Gemini, Groq Qwen 3.8 ou Ollama multimodal).',
     },
   ];
 
@@ -1257,7 +1261,7 @@ export function SettingsPage({ user }: Props) {
                 Groq API (Ultrarrápido)
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                Gratuito na nuvem (Llama 3.3 70B a ~280 tok/s). Inteligente, instantâneo e 24/7 sem usar seu PC.
+                Gratuito na nuvem (GPT-OSS 120B / Qwen 3.8 ultrarrápidos). Inteligente, instantâneo e 24/7 sem usar seu PC.
               </p>
             </button>
 
@@ -1381,45 +1385,57 @@ export function SettingsPage({ user }: Props) {
                 </p>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-400">
-                  Modelo Groq
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-400">
+                    Modelo Groq
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void loadGroqModels()}
+                    className="text-[11px] font-semibold text-amber-400 hover:text-amber-300"
+                  >
+                    Atualizar lista da conta
+                  </button>
+                </div>
                 <input
                   list="groq-models-list"
-                  value={settings.groqModel || 'llama-3.3-70b-versatile'}
+                  value={settings.groqModel || 'openai/gpt-oss-120b'}
                   onChange={(e) =>
                     setSettings({ ...settings, groqModel: e.target.value })
                   }
-                  placeholder="llama-3.3-70b-versatile"
+                  placeholder="openai/gpt-oss-120b"
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white"
                 />
                 <datalist id="groq-models-list">
                   {Array.from(
                     new Set([
-                      'llama-3.3-70b-versatile',
-                      'meta-llama/llama-4-scout-17b-16e-instruct',
-                      'llama-3.1-8b-instant',
                       ...groqModels,
+                      'openai/gpt-oss-120b',
+                      'qwen/qwen-3.8-27b',
+                      'openai/gpt-oss-20b',
                     ])
                   ).map((m) => (
                     <option key={m} value={m} />
                   ))}
                 </datalist>
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  {[
-                    {
-                      id: 'llama-3.3-70b-versatile',
-                      label: 'Llama 3.3 70B (Recomendado)',
-                    },
-                    {
-                      id: 'meta-llama/llama-4-scout-17b-16e-instruct',
-                      label: 'Llama 4 Scout (Visão+Texto)',
-                    },
-                    {
-                      id: 'llama-3.1-8b-instant',
-                      label: 'Llama 3.1 8B (Instant)',
-                    },
-                  ].map((m) => (
+                  {(groqModels.length > 0
+                    ? groqModels.slice(0, 6).map((id) => ({ id, label: id }))
+                    : [
+                        {
+                          id: 'openai/gpt-oss-120b',
+                          label: 'openai/gpt-oss-120b (Recomendado)',
+                        },
+                        {
+                          id: 'qwen/qwen-3.8-27b',
+                          label: 'qwen/qwen-3.8-27b (Visão+Texto)',
+                        },
+                        {
+                          id: 'openai/gpt-oss-20b',
+                          label: 'openai/gpt-oss-20b (Rápido)',
+                        },
+                      ]
+                  ).map((m) => (
                     <button
                       key={m.id}
                       type="button"
@@ -1427,8 +1443,7 @@ export function SettingsPage({ user }: Props) {
                         setSettings({ ...settings, groqModel: m.id })
                       }
                       className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
-                        (settings.groqModel || 'llama-3.3-70b-versatile') ===
-                        m.id
+                        (settings.groqModel || 'openai/gpt-oss-120b') === m.id
                           ? 'bg-amber-500/20 text-amber-300'
                           : 'bg-slate-800 text-slate-400 hover:text-white'
                       }`}

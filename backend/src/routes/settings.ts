@@ -147,7 +147,7 @@ settingsRouter.put('/', async (req, res) => {
           ? { groqApiKey: String(groqApiKey).trim() }
           : {}),
         ...(groqModel !== undefined
-          ? { groqModel: String(groqModel).trim() || 'llama-3.3-70b-versatile' }
+          ? { groqModel: String(groqModel).trim() || 'openai/gpt-oss-120b' }
           : {}),
         ...(ollamaBaseUrl !== undefined
           ? { ollamaBaseUrl: String(ollamaBaseUrl).trim() }

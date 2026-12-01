@@ -375,7 +375,7 @@ async function classifyMessageCategoryFast(
         },
         signal: AbortSignal.timeout(2500),
         body: JSON.stringify({
-          model: 'llama-3.1-8b-instant',
+          model: 'openai/gpt-oss-20b',
           messages: [{ role: 'user', content: prompt }],
           temperature: 0,
           max_tokens: 40,
@@ -816,6 +816,14 @@ export async function listAvailableGeminiModels(userId: string): Promise<string[
   }
 }
 
+const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
+const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen-3.8-27b';
+const PREFERRED_GROQ_MODELS = [
+  'openai/gpt-oss-120b',
+  'qwen/qwen-3.8-27b',
+  'openai/gpt-oss-20b',
+];
+
 export async function listAvailableGroqModels(userId: string): Promise<string[]> {
   const settings = await getUserSettings(userId);
   const apiKey = (settings.groqApiKey || '').trim();
@@ -834,12 +842,14 @@ export async function listAvailableGroqModels(userId: string): Promise<string[]>
       .filter((m) => {
         const id = (m.id || '').toLowerCase();
         if (!id || m.active === false) return false;
-        // Filtra fora modelos de áudio/guard/tts para listar apenas modelos de chat/visão
+        // Filtra fora modelos de áudio/guard/tts/moderação para listar apenas modelos de chat/visão
         return (
           !id.includes('whisper') &&
           !id.includes('guard') &&
           !id.includes('tts') &&
           !id.includes('playai') &&
+          !id.includes('orpheus') &&
+          !id.includes('safety') &&
           !id.includes('distil-whisper')
         );
       })
@@ -891,7 +901,7 @@ export async function getAiUsageSummary(
     provider === 'ollama'
       ? settings.ollamaModel || config.ollamaModel
       : provider === 'groq'
-        ? settings.groqModel || 'llama-3.3-70b-versatile'
+        ? settings.groqModel || DEFAULT_GROQ_MODEL
         : settings.geminiModel || config.geminiModel;
 
   return {
@@ -1250,7 +1260,8 @@ async function callGroq(
       };
     };
 
-    const text = data.choices?.[0]?.message?.content?.trim();
+    const rawText = data.choices?.[0]?.message?.content?.trim() || '';
+    const text = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
     if (!text) {
       return {
         ok: false as const,
@@ -1273,7 +1284,7 @@ async function callGroq(
     return { ok: true as const, text, inputTokens, outputTokens, totalTokens };
   };
 
-  const targetModel = (model || '').trim() || 'llama-3.3-70b-versatile';
+  const targetModel = (model || '').trim() || DEFAULT_GROQ_MODEL;
   let lastStatus = 0;
   let lastError = '';
 
@@ -1300,13 +1311,20 @@ async function callGroq(
     }
   }
 
-  // Fallback interno entre modelos Groq em caso de 429/404/503
+  // Fallback interno dinâmico consultando os modelos ativos reais da conta na Groq em caso de 404/429/503
   if (lastStatus === 429 || lastStatus === 503 || lastStatus === 404) {
-    const fallbackCandidates = [
-      'llama-3.3-70b-versatile',
-      'meta-llama/llama-4-scout-17b-16e-instruct',
-      'llama-3.1-8b-instant',
-    ].filter((m) => m !== targetModel);
+    const liveModels = await listAvailableGroqModels(userId);
+    const orderedCandidates =
+      liveModels.length > 0
+        ? [
+            ...PREFERRED_GROQ_MODELS.filter((m) => liveModels.includes(m)),
+            ...liveModels.filter((m) => !PREFERRED_GROQ_MODELS.includes(m)),
+          ]
+        : [...PREFERRED_GROQ_MODELS];
+
+    const fallbackCandidates = Array.from(new Set(orderedCandidates))
+      .filter((m) => m !== targetModel)
+      .slice(0, 6);
 
     for (const fb of fallbackCandidates) {
       const res = await tryGroqModel(fb);
@@ -1320,10 +1338,19 @@ async function callGroq(
           res.outputTokens,
           res.totalTokens
         );
+        // Se o modelo salvo na conta foi descontinuado (404), atualiza automaticamente para o modelo ativo
+        if (lastStatus === 404) {
+          await prisma.userSettings
+            .update({
+              where: { userId },
+              data: { groqModel: fb },
+            })
+            .catch(() => {});
+        }
         await logActivity(
           userId,
           'AI',
-          `Modelo Groq "${targetModel}" indisponível (${lastStatus}); resposta gerada via fallback "${fb}".`,
+          `Modelo Groq "${targetModel}" indisponível (${lastStatus}); resposta gerada via modelo ativo "${fb}".`,
           'WARN'
         );
         return res.text;
@@ -1445,7 +1472,7 @@ async function runSingleProvider(
     return callGroq(
       userId,
       settings.groqApiKey || '',
-      settings.groqModel || 'llama-3.3-70b-versatile',
+      settings.groqModel || DEFAULT_GROQ_MODEL,
       systemPrompt,
       turns,
       feature,
@@ -1883,7 +1910,7 @@ export async function checkAiHealth(userId: string): Promise<AiHealthStatus> {
 
   if (provider === 'groq') {
     const apiKey = (settings.groqApiKey || '').trim();
-    const model = settings.groqModel || 'llama-3.3-70b-versatile';
+    const model = settings.groqModel || DEFAULT_GROQ_MODEL;
     if (!apiKey) {
       return {
         provider: 'groq',
@@ -2213,11 +2240,13 @@ export async function analyzeImageWithAi(
       );
     }
     const configured = (settings.groqModel || '').trim();
+    const lowerCfg = configured.toLowerCase();
     const model =
-      configured.toLowerCase().includes('llama-4') ||
-      configured.toLowerCase().includes('vision')
+      lowerCfg.includes('qwen') ||
+      lowerCfg.includes('llama-4') ||
+      lowerCfg.includes('vision')
         ? configured
-        : 'meta-llama/llama-4-scout-17b-16e-instruct';
+        : DEFAULT_GROQ_VISION_MODEL;
 
     const response = await fetch(
       'https://api.groq.com/openai/v1/chat/completions',

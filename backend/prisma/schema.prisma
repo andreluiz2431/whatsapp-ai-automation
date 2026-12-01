@@ -53,7 +53,7 @@ model UserSettings {
   geminiApiKey               String    @default("")
   geminiModel                String    @default("gemini-3.8-flash")
   groqApiKey                 String    @default("")
-  groqModel                  String    @default("llama-3.3-70b-versatile")
+  groqModel                  String    @default("openai/gpt-oss-120b")
   ollamaBaseUrl              String    @default("http://localhost:11434")
   ollamaModel                String    @default("llama3.2")
   aiAutoFallback             Boolean   @default(false)
