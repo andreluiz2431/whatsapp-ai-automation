@@ -283,19 +283,335 @@ export async function resolveRuleForContact(
   return { rule: null, levelLabel: 'Padrão' };
 }
 
-async function getTrainingExamplesForRule(
+const PT_STOPWORDS = new Set([
+  'a', 'o', 'e', 'de', 'do', 'da', 'dos', 'das', 'em', 'no', 'na', 'nos', 'nas',
+  'um', 'uma', 'uns', 'umas', 'para', 'pra', 'por', 'com', 'sem', 'sob', 'sobre',
+  'que', 'qual', 'quais', 'quem', 'onde', 'como', 'quando', 'porque', 'se',
+  'mas', 'ou', 'ao', 'aos', 'as', 'os', 'eu', 'voce', 'voces', 'ele', 'ela',
+  'eles', 'elas', 'meu', 'minha', 'seu', 'sua', 'nosso', 'nossa', 'este',
+  'esta', 'isso', 'isto', 'esse', 'essa', 'aquele', 'aquela', 'aqui', 'ali',
+  'nao', 'sim', 'muito', 'mais', 'menos', 'bem', 'mal', 'ainda', 'tambem',
+  'apenas', 'tudo', 'todo', 'toda', 'todos', 'todas', 'tem', 'tenho', 'estou',
+  'estao', 'foi', 'vai', 'vou', 'pode', 'posso', 'preciso', 'quero', 'ola',
+  'oie', 'bom', 'boa', 'dia', 'tarde', 'noite', 'obrigado', 'obrigada',
+  'valeu', 'favor', 'ajuda', 'fazer', 'feito', 'dar', 'ver', 'esta', 'estava',
+  'estamos', 'estao', 'aqui', 'agora', 'hoje', 'ontem', 'amanha', 'pelo', 'pela',
+]);
+
+function normalizeSearchText(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s/-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractMeaningfulTokens(text: string): string[] {
+  const norm = normalizeSearchText(text);
+  if (!norm) return [];
+  return Array.from(
+    new Set(
+      norm
+        .split(/[\s/-]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 3 && !PT_STOPWORDS.has(t))
+    )
+  );
+}
+
+/**
+ * Classificador ultrarrápido opcional (timeout curto de 2.5s) usando Gemini
+ * apenas quando a busca local por categoria/palavras-chave não encontra correspondência exata.
+ */
+async function classifyMessageCategoryFast(
+  settings: UserSettings,
+  categories: string[],
+  customerText: string
+): Promise<string | null> {
+  const apiKey = (settings.geminiApiKey || '').trim();
+  if (!apiKey || categories.length < 2) return null;
+
+  const model = settings.geminiModel || config.geminiModel;
+  const prompt = [
+    'Classifique a mensagem do cliente abaixo em EXATAMENTE UMA das categorias disponíveis, ou responda NENHUMA se for apenas saudação/assunto sem relação.',
+    `Categorias disponíveis: ${categories.join(' | ')}`,
+    `Mensagem do cliente: "${customerText.slice(0, 350)}"`,
+    'Responda APENAS o nome exato de uma categoria da lista acima ou a palavra NENHUMA, sem explicações.',
+  ].join('\n');
+
+  try {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(2500),
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0, maxOutputTokens: 40 },
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+    };
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    const visible = parts.filter((p) => !p.thought && p.text);
+    const raw = (visible.length > 0 ? visible : parts)
+      .map((p) => p.text || '')
+      .join('')
+      .trim()
+      .replace(/^["'`]+|["'`]+$/g, '');
+
+    if (!raw || normalizeSearchText(raw) === 'nenhuma') return null;
+
+    const normRaw = normalizeSearchText(raw);
+    const exact = categories.find((c) => normalizeSearchText(c) === normRaw);
+    if (exact) return exact;
+
+    const partial = categories.find(
+      (c) =>
+        normRaw.includes(normalizeSearchText(c)) ||
+        normalizeSearchText(c).includes(normRaw)
+    );
+    return partial || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Seleciona apenas os exemplos de treinamento relevantes para a categoria/assunto
+ * da mensagem atual do cliente (economiza tokens e acelera muito as respostas da IA).
+ */
+async function selectRelevantTrainingExamples(
   userId: string,
-  ruleId?: string | null
-): Promise<AiTrainingExample[]> {
-  return prisma.aiTrainingExample.findMany({
+  ruleId: string | null | undefined,
+  settings: UserSettings,
+  recentCustomerMessages: string[]
+): Promise<{
+  examples: AiTrainingExample[];
+  matchedCategories: string[];
+  totalAvailable: number;
+  strategy: string;
+}> {
+  const all = await prisma.aiTrainingExample.findMany({
     where: {
       userId,
       isActive: true,
       OR: ruleId ? [{ ruleId }, { ruleId: null }] : [{ ruleId: null }],
     },
     orderBy: { updatedAt: 'desc' },
-    take: 15,
   });
+
+  if (all.length <= 4) {
+    return {
+      examples: all,
+      matchedCategories: [],
+      totalAvailable: all.length,
+      strategy: 'all_small',
+    };
+  }
+
+  const cleanMsgs = recentCustomerMessages
+    .map((m) => m.trim())
+    .filter(Boolean)
+    .slice(-3);
+
+  if (cleanMsgs.length === 0) {
+    return {
+      examples: all.slice(0, 4),
+      matchedCategories: [],
+      totalAvailable: all.length,
+      strategy: 'no_query_fallback',
+    };
+  }
+
+  const latestMsg = cleanMsgs[cleanMsgs.length - 1];
+  const combinedText = cleanMsgs.join(' ');
+  const latestNorm = normalizeSearchText(latestMsg);
+  const combinedNorm = normalizeSearchText(combinedText);
+  const latestTokens = extractMeaningfulTokens(latestMsg);
+  const combinedTokens = extractMeaningfulTokens(combinedText);
+
+  // 1) Pontuação lexical rápida (0ms) em categorias, palavras-chave e textos dos exemplos
+  const scored = all.map((ex) => {
+    let score = 0;
+    const catNorm = normalizeSearchText(ex.category || '');
+    const catTokens = extractMeaningfulTokens(ex.category || '');
+    const kwList = (ex.keywords || '')
+      .split(',')
+      .map((k) => normalizeSearchText(k))
+      .filter((k) => k.length >= 2);
+    const custTokens = extractMeaningfulTokens(ex.customerMessage);
+    const idealTokens = extractMeaningfulTokens(ex.idealResponse);
+
+    // Match na categoria
+    if (catNorm && latestNorm.includes(catNorm)) score += 14;
+    else if (catNorm && combinedNorm.includes(catNorm)) score += 9;
+
+    for (const ct of catTokens) {
+      if (latestTokens.includes(ct)) score += 6;
+      else if (combinedTokens.includes(ct)) score += 3.5;
+    }
+
+    // Match nas palavras-chave específicas (softwares, siglas, sintomas)
+    for (const kw of kwList) {
+      if (latestNorm.includes(kw)) score += 9;
+      else if (combinedNorm.includes(kw)) score += 5;
+      else {
+        const kwTokens = extractMeaningfulTokens(kw);
+        for (const kt of kwTokens) {
+          if (latestTokens.includes(kt)) score += 4.5;
+          else if (combinedTokens.includes(kt)) score += 2.5;
+        }
+      }
+    }
+
+    // Match no texto da pergunta exemplo do cliente
+    for (const tok of custTokens) {
+      if (latestTokens.includes(tok)) score += 3;
+      else if (combinedTokens.includes(tok)) score += 1.5;
+    }
+
+    // Match leve na resposta ideal
+    for (const tok of idealTokens) {
+      if (latestTokens.includes(tok)) score += 1;
+    }
+
+    // Leve prioridade para exemplos da regra específica (vs global)
+    if (score > 0 && ruleId && ex.ruleId === ruleId) {
+      score += 1.5;
+    }
+
+    return { ex, score, catKey: (ex.category || '').trim() };
+  });
+
+  // Agrupa pontuação por categoria existente
+  const catMap = new Map<
+    string,
+    { category: string; items: typeof scored; maxScore: number; totalScore: number }
+  >();
+  for (const s of scored) {
+    if (!s.catKey) continue;
+    const entry = catMap.get(s.catKey) || {
+      category: s.catKey,
+      items: [],
+      maxScore: 0,
+      totalScore: 0,
+    };
+    entry.items.push(s);
+    if (s.score > entry.maxScore) entry.maxScore = s.score;
+    entry.totalScore += s.score;
+    catMap.set(s.catKey, entry);
+  }
+
+  const rankedCategories = Array.from(catMap.values())
+    .map((c) => {
+      const sortedItems = [...c.items].sort((a, b) => b.score - a.score);
+      const topSum = sortedItems.slice(0, 3).reduce((acc, x) => acc + x.score, 0);
+      return {
+        ...c,
+        items: sortedItems,
+        rankScore: c.maxScore + topSum * 0.25,
+      };
+    })
+    .sort((a, b) => b.rankScore - a.rankScore);
+
+  const MAX_SELECTED = 6;
+
+  // Caso A: Categoria identificada com clareza pela pontuação local
+  if (rankedCategories.length > 0 && rankedCategories[0].maxScore >= 5) {
+    const primaryCat = rankedCategories[0];
+    const pickedCategories = [primaryCat];
+    if (
+      rankedCategories.length > 1 &&
+      rankedCategories[1].maxScore >= 6 &&
+      rankedCategories[1].rankScore >= primaryCat.rankScore * 0.65
+    ) {
+      pickedCategories.push(rankedCategories[1]);
+    }
+
+    const pickedSet = new Set(pickedCategories.map((c) => c.category));
+    const candidates = scored
+      .filter((s) => pickedSet.has(s.catKey) || (!s.catKey && s.score >= 6))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, MAX_SELECTED)
+      .map((s) => s.ex);
+
+    console.log(
+      `[AI][Context] Categoria(s) identificada(s): ${Array.from(pickedSet).join(
+        ', '
+      )} — enviando ${candidates.length}/${all.length} exemplo(s) (local)`
+    );
+    return {
+      examples: candidates,
+      matchedCategories: Array.from(pickedSet),
+      totalAvailable: all.length,
+      strategy: 'local_category',
+    };
+  }
+
+  // Caso B: Nenhuma categoria bateu exatamente no léxico — tenta exemplos sem categoria que bateram forte
+  const directMatches = scored
+    .filter((s) => s.score >= 5)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, MAX_SELECTED)
+    .map((s) => s.ex);
+
+  if (directMatches.length > 0) {
+    console.log(
+      `[AI][Context] Correspondência direta por texto — enviando ${directMatches.length}/${all.length} exemplo(s)`
+    );
+    return {
+      examples: directMatches,
+      matchedCategories: Array.from(
+        new Set(directMatches.map((e) => (e.category || '').trim()).filter(Boolean))
+      ),
+      totalAvailable: all.length,
+      strategy: 'local_text',
+    };
+  }
+
+  // Caso C: Classificador semântico ultrarrápido (somente quando há >= 2 categorias e mensagem tem substância)
+  const uniqueCategories = Array.from(catMap.keys());
+  if (uniqueCategories.length >= 2 && latestTokens.length >= 1) {
+    const aiCategory = await classifyMessageCategoryFast(
+      settings,
+      uniqueCategories,
+      combinedText
+    );
+    if (aiCategory && catMap.has(aiCategory)) {
+      const catExamples = catMap
+        .get(aiCategory)!
+        .items.slice(0, MAX_SELECTED)
+        .map((s) => s.ex);
+      console.log(
+        `[AI][Context] Categoria identificada via classificador IA: "${aiCategory}" — enviando ${catExamples.length}/${all.length} exemplo(s)`
+      );
+      return {
+        examples: catExamples,
+        matchedCategories: [aiCategory],
+        totalAvailable: all.length,
+        strategy: 'ai_category',
+      };
+    }
+  }
+
+  // Caso D: Saudação simples ou assunto fora das categorias — envia no máximo 2 exemplos gerais/recentes para manter resposta ultrarrápida
+  const fallbackSmall = all.slice(0, 2);
+  console.log(
+    `[AI][Context] Nenhuma categoria específica detectada — enviando ${fallbackSmall.length}/${all.length} exemplo(s) leve(s)`
+  );
+  return {
+    examples: fallbackSmall,
+    matchedCategories: [],
+    totalAvailable: all.length,
+    strategy: 'light_fallback',
+  };
 }
 
 function buildSystemPrompt(
@@ -755,7 +1071,7 @@ async function callOllama(
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(45000),
+    signal: AbortSignal.timeout(120000),
     body: JSON.stringify({
       model,
       messages,
@@ -923,13 +1239,14 @@ async function invokeProvider(
       primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
     const featureLabel = FEATURE_LABELS_PT[feature] || feature;
 
+    console.warn(
+      `[AI][Fallback] (${featureLabel}) ${primary.toUpperCase()} falhou: ${primaryMsg} -> tentando ${secondary.toUpperCase()}`
+    );
+
     await logActivity(
       userId,
       'AI',
-      `Fallback automático (${featureLabel}): ${primary.toUpperCase()} falhou (${primaryMsg.slice(
-        0,
-        140
-      )}). Alternando automaticamente para ${secondary.toUpperCase()}...`,
+      `Fallback automático (${featureLabel}): ${primary.toUpperCase()} falhou (${primaryMsg}). Alternando automaticamente para ${secondary.toUpperCase()}...`,
       'WARN'
     );
 
@@ -948,12 +1265,9 @@ async function invokeProvider(
         secondaryErr instanceof Error
           ? secondaryErr.message
           : String(secondaryErr);
-      throw new Error(
-        `Falha nos dois provedores (${primary.toUpperCase()}: ${primaryMsg.slice(
-          0,
-          120
-        )} | Fallback ${secondary.toUpperCase()}: ${secondaryMsg.slice(0, 120)})`
-      );
+      const fullError = `Falha nos dois provedores (${featureLabel}) — ${primary.toUpperCase()}: ${primaryMsg} | Fallback ${secondary.toUpperCase()}: ${secondaryMsg}`;
+      console.error(`[AI][Fallback][ERROR] ${fullError}`);
+      throw new Error(fullError);
     }
   }
 }
@@ -997,12 +1311,22 @@ export async function generateConversationReply(
     conversation.activeRuleId
   );
 
-  const [settings, examples] = await Promise.all([
-    getUserSettings(userId),
-    getTrainingExamplesForRule(userId, rule?.id),
-  ]);
-
+  const settings = await getUserSettings(userId);
   const ordered = [...conversation.messages].reverse();
+  const recentCustomerTexts = ordered
+    .filter((m) => m.direction === 'INBOUND')
+    .slice(-3)
+    .map((m) =>
+      [m.body, m.imageAnalysis, m.audioTranscript].filter(Boolean).join(' ')
+    );
+
+  const { examples } = await selectRelevantTrainingExamples(
+    userId,
+    rule?.id,
+    settings,
+    recentCustomerTexts
+  );
+
   const alreadySentToday =
     Boolean(outboundToday) ||
     ordered.some(
@@ -1410,7 +1734,7 @@ export async function analyzeImageWithAi(
     const response = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(120000),
       body: JSON.stringify({
         model,
         stream: false,
@@ -1605,19 +1929,29 @@ export async function analyzeImageWithAi(
 
     const primaryMsg =
       primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    console.warn(
+      `[AI][Vision][Fallback] ${primaryProvider.toUpperCase()} falhou: ${primaryMsg} -> tentando ${secondary.toUpperCase()}`
+    );
     await logActivity(
       userId,
       'AI',
-      `Fallback automático (Leitura de Imagens): ${primaryProvider.toUpperCase()} falhou (${primaryMsg.slice(
-        0,
-        140
-      )}). Alternando para ${secondary.toUpperCase()}...`,
+      `Fallback automático (Leitura de Imagens): ${primaryProvider.toUpperCase()} falhou (${primaryMsg}). Alternando para ${secondary.toUpperCase()}...`,
       'WARN'
     );
 
-    return secondary === 'ollama'
-      ? await runOllamaVision()
-      : await runGeminiVision();
+    try {
+      return secondary === 'ollama'
+        ? await runOllamaVision()
+        : await runGeminiVision();
+    } catch (secondaryErr) {
+      const secondaryMsg =
+        secondaryErr instanceof Error
+          ? secondaryErr.message
+          : String(secondaryErr);
+      const fullError = `Falha nos dois provedores (Leitura de Imagens) — ${primaryProvider.toUpperCase()}: ${primaryMsg} | Fallback ${secondary.toUpperCase()}: ${secondaryMsg}`;
+      console.error(`[AI][Vision][Fallback][ERROR] ${fullError}`);
+      throw new Error(fullError);
+    }
   }
 }
 
@@ -1798,10 +2132,17 @@ export async function simulateTrainingChat(
     });
   }
 
-  const [settings, examples] = await Promise.all([
-    getUserSettings(userId),
-    getTrainingExamplesForRule(userId, rule?.id),
-  ]);
+  const settings = await getUserSettings(userId);
+  const recentSimCustomerTexts = turns
+    .filter((t) => t.role === 'user')
+    .slice(-3)
+    .map((t) => t.content);
+  const { examples } = await selectRelevantTrainingExamples(
+    userId,
+    rule?.id,
+    settings,
+    recentSimCustomerTexts
+  );
   const alreadySentInSim = turns.some((t) => t.role === 'assistant');
   const style = resolveResponseStyle(rule, settings);
   const systemPrompt = buildSystemPrompt(
@@ -2021,31 +2362,38 @@ export async function categorizeTrainingExamplesWithAi(
     return { categorizedCount: 0, categories: existingCategories };
   }
 
-  const systemPrompt = [
-    'Você é um especialista em organização de bases de conhecimento e atendimento ao cliente no WhatsApp.',
-    'Sua tarefa é caracterizar/categorizar cada exemplo de treinamento atribuindo:',
-    '1) "category": um nome curto e claro de assunto em português (2 a 3 palavras no máximo, ex: "Preços e Pagamento", "Suporte Técnico", "Prazos e Entrega", "Horário e Contato", "Agendamento", "Cancelamento", "Produtos e Planos", "Triagem Inicial").',
-    '2) "keywords": 2 a 4 palavras-chave curtas em minúsculas separadas por vírgula para facilitar busca.',
-    'REGRAS IMPORTANTES:',
-    '- Reutilize o MESMO nome exato de categoria para exemplos que tratam do mesmo assunto (evite criar sinônimos duplicados).',
-    existingCategories.length > 0
-      ? `- Categorias já existentes na conta (reaproveite quando fizer sentido): ${existingCategories.join(', ')}.`
-      : '',
-    '- Responda ESTRITAMENTE em JSON válido (sem markdown ```json, sem texto fora do JSON) no formato:',
-    '{ "items": [ { "id": "...", "category": "...", "keywords": "palavra1, palavra2" } ] }',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
   let categorizedCount = 0;
+  // Quando re-categorizamos TODOS (onlyUncategorized=false), começamos do zero para eliminar categorias genéricas antigas
   const collectedCategories = new Set<string>(
     onlyUncategorized ? existingCategories : []
   );
 
-  // Processa em lotes de até 30 exemplos por chamada para economizar tokens e evitar truncamento
-  const batchSize = 30;
+  // Processa em lotes de até 25 exemplos por chamada para manter alta granularidade e palavras-chave ricas sem truncar JSON
+  const batchSize = 25;
   for (let i = 0; i < targets.length; i += batchSize) {
     const batch = targets.slice(i, i + batchSize);
+    const knownSpecificCategories = Array.from(collectedCategories);
+
+    const systemPrompt = [
+      'Você é um especialista sênior em Service Desk, TI, atendimento ao cliente e taxonomia de bases de conhecimento.',
+      'Sua tarefa é classificar cada exemplo de treinamento em uma categoria ESPECÍFICA por TIPO DE PROBLEMA, SOFTWARE, SISTEMA OU ASSUNTO CONCRETO, e gerar palavras-chave ricas para filtragem automática em tempo real.',
+      'Retorne para cada item:',
+      '1) "category": nome específico em português (2 a 4 palavras) indicando o software, módulo, equipamento ou tipo exato de problema/demanda.',
+      '   Bons exemplos específicos: "VPN / Acesso Remoto", "Senha e Login", "E-mail / Outlook", "Impressora e Scanner", "Rede e Wi-Fi", "ERP / Sistema Fiscal", "Certificado Digital", "Backup e Nuvem", "Lentidão / Travamento", "Instalação de Software", "WhatsApp / Integração", "Telefonia / VoIP", "Cobrança e Boleto", "Planos e Preços", "Agendamento / Visita", "Cancelamento".',
+      '2) "keywords": 4 a 7 palavras-chave curtas em minúsculas separadas por vírgula (nomes de softwares, siglas, códigos de erro, sintomas e sinônimos que um cliente digitaria no WhatsApp sobre esse problema).',
+      'REGRAS OBRIGATÓRIAS:',
+      '- É PROIBIDO usar categorias genéricas ou guarda-chuva como "Acesso e Suporte", "Suporte Técnico", "Suporte", "Atendimento", "Geral", "Dúvidas", "Problemas", "Outros" ou "Sistema".',
+      '- Separe problemas de softwares, equipamentos ou naturezas diferentes em categorias DISTINTAS (prefira mais categorias específicas do que agrupar tudo em 1 ou 2 genéricas).',
+      '- Só reutilize o mesmo nome exato de categoria quando dois exemplos realmente tratarem do MESMO software ou MESMO tipo de problema.',
+      knownSpecificCategories.length > 0
+        ? `- Categorias específicas já definidas nesta conta (reutilize somente quando for exatamente o mesmo software/tipo de problema; caso contrário crie uma categoria específica nova): ${knownSpecificCategories.join(', ')}.`
+        : '',
+      '- Responda ESTRITAMENTE em JSON válido (sem markdown ```json, sem texto fora do JSON) no formato:',
+      '{ "items": [ { "id": "...", "category": "...", "keywords": "termo1, termo2, termo3, termo4" } ] }',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
     const payload = batch.map((ex) => ({
       id: ex.id,
       cliente: ex.customerMessage.slice(0, 260),
@@ -2059,13 +2407,13 @@ export async function categorizeTrainingExamplesWithAi(
       [
         {
           role: 'user',
-          content: `Categorize os ${batch.length} exemplos abaixo:\n${JSON.stringify(
+          content: `Categorize os ${batch.length} exemplos abaixo com alta especificidade por software/tipo de problema:\n${JSON.stringify(
             payload
           )}`,
         },
       ],
       'training',
-      0.2
+      0.25
     );
 
     const cleaned = raw

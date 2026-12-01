@@ -233,6 +233,38 @@ function randomInt(min: number, max: number): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
+/**
+ * Resume o erro técnico para exibição limpa na barra da Fila de Processamento,
+ * enquanto o erro completo é gravado no Log de Atividades e nos logs do servidor.
+ */
+function summarizeQueueError(rawError: string): string {
+  const clean = String(rawError || 'Erro desconhecido').replace(/\s+/g, ' ').trim();
+  const lower = clean.toLowerCase();
+
+  if (lower.includes('falha nos dois provedores')) {
+    return 'Falha nos 2 provedores (ver detalhes no Log)';
+  }
+  if (lower.includes('aborted due to timeout') || lower.includes('timeout')) {
+    return 'Tempo limite excedido na IA (ver Log)';
+  }
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return 'Limite de cota da IA atingido (429)';
+  }
+  if (lower.includes('503') || lower.includes('overloaded') || lower.includes('unavailable')) {
+    return 'Provedor de IA temporariamente indisponível (503)';
+  }
+  if (lower.includes('403')) {
+    return 'Acesso negado pelo provedor de IA (403)';
+  }
+  if (lower.includes('fetch failed') || lower.includes('econnrefused') || lower.includes('530')) {
+    return 'Falha de conexão com a IA (Ollama/rede)';
+  }
+  if (lower.includes('whatsapp não está conectado')) {
+    return 'WhatsApp desconectado';
+  }
+  return clean.length > 72 ? `${clean.slice(0, 69)}...` : clean;
+}
+
 export function normalizePhoneAndJid(raw: string): {
   phone: string;
   jid: string;
@@ -1661,9 +1693,19 @@ class UserWhatsAppSession {
         contactPhone: conv.contact.phone,
         lastIncomingPreview: preview,
         status: 'FAILED',
-        detail: errMsg.slice(0, 120),
+        detail: summarizeQueueError(errMsg),
         updatedAt: new Date().toISOString(),
       });
+      console.error(
+        `[WhatsApp][AI] Falha na resposta manual da IA para ${contactLabel} (${conversationId}):`,
+        errMsg
+      );
+      await logActivity(
+        this.userId,
+        'AI',
+        `Falha na resposta da IA para ${contactLabel}: ${errMsg}`,
+        'ERROR'
+      );
       throw err;
     }
   }
@@ -1824,7 +1866,7 @@ class UserWhatsAppSession {
         contactPhone: contactPhone || '',
         lastIncomingPreview: lastIncomingPreview || '',
         status: 'FAILED',
-        detail: errMsg.slice(0, 120),
+        detail: summarizeQueueError(errMsg),
         updatedAt: new Date().toISOString(),
       });
       console.error(

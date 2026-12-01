@@ -1187,22 +1187,36 @@ export function TrainingPage() {
       {tab === 'examples' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-slate-400">
-              Todos os exemplos ativos abaixo são injetados automaticamente no contexto da IA (Few-Shot Learning) antes de responder no WhatsApp.
+            <p className="max-w-2xl text-xs text-slate-400">
+              Os exemplos ativos são filtrados automaticamente pela{' '}
+              <strong className="text-violet-300">categoria (tipo de problema / software)</strong>{' '}
+              e pelas palavras-chave da mensagem do cliente — enviando à IA apenas os roteiros relevantes para economizar tokens e acelerar as respostas.
             </p>
             <div className="flex flex-wrap items-center gap-2">
+              {uncategorizedCount > 0 && (
+                <button
+                  type="button"
+                  disabled={categorizing || examples.length === 0}
+                  onClick={() => void handleCategorizeWithAi(true)}
+                  title={`Usar IA para caracterizar os ${uncategorizedCount} exemplo(s) sem assunto por software/tipo de problema`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-40"
+                >
+                  {categorizing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-violet-300" />
+                  )}
+                  {categorizing
+                    ? 'Categorizando...'
+                    : `Caracterizar novos (${uncategorizedCount})`}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={categorizing || examples.length === 0}
-                onClick={() =>
-                  void handleCategorizeWithAi(uncategorizedCount > 0)
-                }
-                title={
-                  uncategorizedCount > 0
-                    ? `Usar IA para caracterizar os ${uncategorizedCount} exemplo(s) sem assunto`
-                    : 'Re-categorizar todos os exemplos com IA'
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-40"
+                onClick={() => void handleCategorizeWithAi(false)}
+                title="Reclassificar todos os exemplos em categorias específicas (por software, sistema ou tipo de problema)"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 px-3 py-2 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-40"
               >
                 {categorizing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1211,9 +1225,7 @@ export function TrainingPage() {
                 )}
                 {categorizing
                   ? 'Categorizando...'
-                  : uncategorizedCount > 0
-                    ? `Caracterizar com IA (${uncategorizedCount})`
-                    : 'Re-caracterizar todos (IA)'}
+                  : 'Re-caracterizar todos (IA)'}
               </button>
               <button
                 type="button"
@@ -2025,7 +2037,7 @@ export function TrainingPage() {
                               .split(',')
                               .map((k) => k.trim())
                               .filter(Boolean)
-                              .slice(0, 5)
+                              .slice(0, 7)
                               .map((kw) => (
                                 <button
                                   key={kw}
