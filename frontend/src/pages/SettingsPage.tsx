@@ -22,6 +22,7 @@ import {
   Terminal,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ChangeEvent,
@@ -75,6 +76,8 @@ const BLOCK_KEYS: Record<BlockId, Array<keyof AppSettings>> = {
     'aiProvider',
     'geminiApiKey',
     'geminiModel',
+    'groqApiKey',
+    'groqModel',
     'ollamaBaseUrl',
     'ollamaModel',
     'dailyAiRequestLimit',
@@ -418,6 +421,7 @@ export function SettingsPage({ user }: Props) {
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateNotice, setTemplateNotice] = useState<string | null>(null);
   const [geminiModels, setGeminiModels] = useState<string[]>([]);
+  const [groqModels, setGroqModels] = useState<string[]>([]);
 
   // Estado de expansão estilo dropdown (clique fixa aberto; passar mouse expande suavemente)
   const [pinnedBlocks, setPinnedBlocks] = useState<Record<BlockId, boolean>>({
@@ -502,9 +506,19 @@ export function SettingsPage({ user }: Props) {
     }
   };
 
+  const loadGroqModels = async () => {
+    try {
+      const r = await api.get<{ models: string[] }>('/settings/groq-models');
+      setGroqModels(r.models || []);
+    } catch {
+      // ignora
+    }
+  };
+
   useEffect(() => {
     void loadSettings();
     void loadGeminiModels();
+    void loadGroqModels();
     return () => {
       if (hoverOpenTimerRef.current) clearTimeout(hoverOpenTimerRef.current);
       if (hoverCloseTimerRef.current) clearTimeout(hoverCloseTimerRef.current);
@@ -633,6 +647,7 @@ export function SettingsPage({ user }: Props) {
 
     if (blockIds.includes('provider')) {
       void loadGeminiModels();
+      void loadGroqModels();
     }
     return true;
   };
@@ -1022,15 +1037,27 @@ export function SettingsPage({ user }: Props) {
   const providerSummary =
     settings.aiProvider === 'gemini'
       ? `Google Gemini • Modelo: ${settings.geminiModel || 'não definido'} • Chave: ${settings.geminiApiKey ? 'configurada' : 'pendente'} • Limite: ${settings.dailyAiRequestLimit || 250}/dia`
-      : `Ollama Local • ${settings.ollamaModel || 'llama3.2'} (${settings.ollamaBaseUrl}) • Limite: ${settings.dailyAiRequestLimit || 250}/dia`;
+      : settings.aiProvider === 'groq'
+        ? `Groq API (Free Tier) • Modelo: ${settings.groqModel || 'llama-3.3-70b-versatile'} • Chave: ${settings.groqApiKey ? 'configurada' : 'pendente'} • Limite: ${settings.dailyAiRequestLimit || 250}/dia`
+        : `Ollama Local • ${settings.ollamaModel || 'llama3.2'} (${settings.ollamaBaseUrl}) • Limite: ${settings.dailyAiRequestLimit || 250}/dia`;
 
   const mainProviderLabel =
-    settings.aiProvider === 'ollama' ? 'Ollama' : 'Gemini';
+    settings.aiProvider === 'ollama'
+      ? 'Ollama'
+      : settings.aiProvider === 'groq'
+        ? 'Groq'
+        : 'Gemini';
   const hasGeminiConfigured = Boolean((settings.geminiApiKey || '').trim());
+  const hasGroqConfigured = Boolean((settings.groqApiKey || '').trim());
   const hasOllamaConfigured = Boolean(
     (settings.ollamaBaseUrl || '').trim() && (settings.ollamaModel || '').trim()
   );
-  const hasBothProvidersConfigured = hasGeminiConfigured && hasOllamaConfigured;
+  const configuredProviderNames = [
+    hasGeminiConfigured ? 'Gemini' : null,
+    hasGroqConfigured ? 'Groq' : null,
+    hasOllamaConfigured ? 'Ollama' : null,
+  ].filter(Boolean) as string[];
+  const hasMultipleProvidersConfigured = configuredProviderNames.length >= 2;
 
   const routingRows: Array<{
     key:
@@ -1054,7 +1081,7 @@ export function SettingsPage({ user }: Props) {
     },
     {
       key: 'aiProviderTraining',
-      label: 'Treinamento, Simulador & Caracterizador',
+      label: 'Treinamento, Simulador & Categorizador',
       description: 'Chat simulador, análise de conversas e categorização automática.',
     },
     {
@@ -1066,7 +1093,7 @@ export function SettingsPage({ user }: Props) {
       key: 'aiProviderVision',
       label: 'Leitura de Imagens (Visão IA)',
       description:
-        'Análise de comprovantes, prints e fotos (Ollama exige modelo multimodal como gemma3/llava).',
+        'Análise de comprovantes, prints e fotos (Gemini, Groq Llama 4 Scout ou Ollama multimodal).',
     },
   ];
 
@@ -1076,7 +1103,7 @@ export function SettingsPage({ user }: Props) {
 
   const routingSummary = `${
     settings.aiAutoFallback
-      ? 'Fallback automático ATIVO (Gemini ↔ Ollama)'
+      ? 'Fallback automático ATIVO (Gemini ↔ Groq ↔ Ollama)'
       : 'Fallback automático desativado'
   } • ${
     customRouteCount > 0
@@ -1197,7 +1224,7 @@ export function SettingsPage({ user }: Props) {
           onSaveBlock={() => void handleSaveSingleBlock('provider')}
           onResetBlock={() => handleResetSingleBlock('provider')}
         >
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-3">
             <button
               type="button"
               onClick={() => setSettings({ ...settings, aiProvider: 'gemini' })}
@@ -1209,10 +1236,28 @@ export function SettingsPage({ user }: Props) {
             >
               <div className="flex items-center gap-2 font-semibold text-white">
                 <Sparkles className="h-4 w-4 text-emerald-400" />
-                Google Gemini API (Free Tier)
+                Google Gemini (Free)
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                Rápido, gratuito via Google AI Studio e não consome GPU/RAM da sua máquina.
+                Gratuito via Google AI Studio. Excelente em português, visão e transcrição de áudio.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettings({ ...settings, aiProvider: 'groq' })}
+              className={`rounded-xl border p-4 text-left transition ${
+                settings.aiProvider === 'groq'
+                  ? 'border-amber-500 bg-amber-500/10'
+                  : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <Zap className="h-4 w-4 text-amber-400" />
+                Groq API (Ultrarrápido)
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                Gratuito na nuvem (Llama 3.3 70B a ~280 tok/s). Inteligente, instantâneo e 24/7 sem usar seu PC.
               </p>
             </button>
 
@@ -1221,7 +1266,7 @@ export function SettingsPage({ user }: Props) {
               onClick={() => setSettings({ ...settings, aiProvider: 'ollama' })}
               className={`rounded-xl border p-4 text-left transition ${
                 settings.aiProvider === 'ollama'
-                  ? 'border-emerald-500 bg-emerald-500/10'
+                  ? 'border-sky-500 bg-sky-500/10'
                   : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
               }`}
             >
@@ -1230,7 +1275,7 @@ export function SettingsPage({ user }: Props) {
                 Ollama (100% Local)
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                Roda modelos open-source (Llama 3.2, Qwen 2.5, Gemma 2) localmente com privacidade total.
+                Roda modelos open-source (Llama 3.2, Qwen 2.5, Gemma) na sua própria máquina com privacidade total.
               </p>
             </button>
           </div>
@@ -1272,7 +1317,7 @@ export function SettingsPage({ user }: Props) {
                   onChange={(e) =>
                     setSettings({ ...settings, geminiModel: e.target.value })
                   }
-                  placeholder="gemini-3.8-flash"
+                  placeholder="gemini-2.5-flash"
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white"
                 />
                 <datalist id="gemini-models-list">
@@ -1303,6 +1348,95 @@ export function SettingsPage({ user }: Props) {
                       ))}
                   </div>
                 )}
+              </div>
+            </div>
+          ) : settings.aiProvider === 'groq' ? (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-400">
+                    Groq API Key (Console Groq — Grátis)
+                  </label>
+                  <a
+                    href="https://console.groq.com/keys"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400 hover:text-amber-300"
+                  >
+                    Obter chave grátis
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <input
+                  type="password"
+                  value={settings.groqApiKey || ''}
+                  onChange={(e) =>
+                    setSettings({ ...settings, groqApiKey: e.target.value })
+                  }
+                  placeholder="gsk_..."
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Login com conta Google ou GitHub, sem cartão de crédito.
+                </p>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-400">
+                  Modelo Groq
+                </label>
+                <input
+                  list="groq-models-list"
+                  value={settings.groqModel || 'llama-3.3-70b-versatile'}
+                  onChange={(e) =>
+                    setSettings({ ...settings, groqModel: e.target.value })
+                  }
+                  placeholder="llama-3.3-70b-versatile"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white"
+                />
+                <datalist id="groq-models-list">
+                  {Array.from(
+                    new Set([
+                      'llama-3.3-70b-versatile',
+                      'meta-llama/llama-4-scout-17b-16e-instruct',
+                      'llama-3.1-8b-instant',
+                      ...groqModels,
+                    ])
+                  ).map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {[
+                    {
+                      id: 'llama-3.3-70b-versatile',
+                      label: 'Llama 3.3 70B (Recomendado)',
+                    },
+                    {
+                      id: 'meta-llama/llama-4-scout-17b-16e-instruct',
+                      label: 'Llama 4 Scout (Visão+Texto)',
+                    },
+                    {
+                      id: 'llama-3.1-8b-instant',
+                      label: 'Llama 3.1 8B (Instant)',
+                    },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() =>
+                        setSettings({ ...settings, groqModel: m.id })
+                      }
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
+                        (settings.groqModel || 'llama-3.3-70b-versatile') ===
+                        m.id
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           ) : (
@@ -1438,22 +1572,22 @@ export function SettingsPage({ user }: Props) {
               <div className="flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="font-semibold text-white">
-                    Ativar Balanceamento / Fallback Automático (Ollama ↔ Gemini)
+                    Ativar Balanceamento / Fallback Automático (Gemini ↔ Groq ↔ Ollama)
                   </p>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                      hasBothProvidersConfigured
+                      hasMultipleProvidersConfigured
                         ? 'bg-emerald-500/15 text-emerald-300'
                         : 'bg-amber-500/15 text-amber-300'
                     }`}
                   >
-                    {hasBothProvidersConfigured
-                      ? 'Gemini + Ollama configurados'
-                      : 'Configure as 2 IAs acima'}
+                    {hasMultipleProvidersConfigured
+                      ? `${configuredProviderNames.join(' + ')} configurados`
+                      : 'Configure ao menos 2 IAs acima'}
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                  Se a IA escolhida para uma função falhar (ex.: PC/túnel do Ollama desligado, erro de rede ou limite/cota do Gemini Free Tier <code>429</code>/<code>503</code>), o ZapFlow AI alterna automaticamente para a outra IA configurada sem deixar o cliente sem resposta.
+                  Se a IA escolhida para uma função falhar (ex.: limite/cota <code>429</code>/<code>503</code> no Gemini ou Groq, ou PC/túnel do Ollama desligado), o ZapFlow AI alterna automaticamente para a próxima IA configurada sem deixar o cliente sem resposta.
                 </p>
               </div>
             </label>
@@ -1486,6 +1620,40 @@ export function SettingsPage({ user }: Props) {
                 setSettings({
                   ...settings,
                   aiAutoFallback: true,
+                  aiProviderChat: 'groq',
+                  aiProviderCampaign: 'groq',
+                  aiProviderTraining: 'gemini',
+                  aiProviderSummary: 'groq',
+                  aiProviderVision: 'gemini',
+                })
+              }
+              className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+            >
+              Nuvem Dupla: Groq no Chat/Resumos + Gemini em Treino/Visão
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setSettings({
+                  ...settings,
+                  aiAutoFallback: true,
+                  aiProviderChat: 'gemini',
+                  aiProviderCampaign: 'groq',
+                  aiProviderTraining: 'groq',
+                  aiProviderSummary: 'groq',
+                  aiProviderVision: 'gemini',
+                })
+              }
+              className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
+            >
+              Nuvem Dupla: Gemini no Chat/Visão + Groq em Campanhas/Treino
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setSettings({
+                  ...settings,
+                  aiAutoFallback: true,
                   aiProviderChat: 'ollama',
                   aiProviderCampaign: 'ollama',
                   aiProviderTraining: 'gemini',
@@ -1495,24 +1663,7 @@ export function SettingsPage({ user }: Props) {
               }
               className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20"
             >
-              Híbrido: Ollama no Chat/Campanhas + Gemini no restante
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setSettings({
-                  ...settings,
-                  aiAutoFallback: true,
-                  aiProviderChat: 'gemini',
-                  aiProviderCampaign: 'ollama',
-                  aiProviderTraining: 'ollama',
-                  aiProviderSummary: 'ollama',
-                  aiProviderVision: 'gemini',
-                })
-              }
-              className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
-            >
-              Híbrido: Gemini no Chat/Visão + Ollama em Campanhas/Treino
+              Híbrido: Ollama no Chat + Nuvem no restante
             </button>
           </div>
 
@@ -1528,6 +1679,7 @@ export function SettingsPage({ user }: Props) {
               }> = [
                 { value: 'DEFAULT', label: `Padrão (${mainProviderLabel})` },
                 { value: 'gemini', label: 'Gemini' },
+                { value: 'groq', label: 'Groq' },
                 { value: 'ollama', label: 'Ollama' },
               ];
               return (
@@ -1543,7 +1695,7 @@ export function SettingsPage({ user }: Props) {
                       {row.description}
                     </p>
                   </div>
-                  <div className="inline-flex shrink-0 rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-[11px] font-semibold">
+                  <div className="inline-flex shrink-0 flex-wrap rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-[11px] font-semibold">
                     {options.map((opt) => {
                       const active = currentChoice === opt.value;
                       return (
@@ -1560,9 +1712,11 @@ export function SettingsPage({ user }: Props) {
                             active
                               ? opt.value === 'ollama'
                                 ? 'bg-sky-500/25 text-sky-200'
-                                : opt.value === 'gemini'
-                                  ? 'bg-emerald-500/25 text-emerald-200'
-                                  : 'bg-slate-700 text-white'
+                                : opt.value === 'groq'
+                                  ? 'bg-amber-500/25 text-amber-200'
+                                  : opt.value === 'gemini'
+                                    ? 'bg-emerald-500/25 text-emerald-200'
+                                    : 'bg-slate-700 text-white'
                               : 'text-slate-400 hover:text-white'
                           }`}
                         >

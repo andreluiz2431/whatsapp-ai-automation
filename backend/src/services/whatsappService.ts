@@ -241,8 +241,11 @@ function summarizeQueueError(rawError: string): string {
   const clean = String(rawError || 'Erro desconhecido').replace(/\s+/g, ' ').trim();
   const lower = clean.toLowerCase();
 
-  if (lower.includes('falha nos dois provedores')) {
-    return 'Falha nos 2 provedores (ver detalhes no Log)';
+  if (
+    lower.includes('falha nos dois provedores') ||
+    lower.includes('falha nos provedores')
+  ) {
+    return 'Falha nos provedores de IA (ver detalhes no Log)';
   }
   if (lower.includes('aborted due to timeout') || lower.includes('timeout')) {
     return 'Tempo limite excedido na IA (ver Log)';

@@ -764,16 +764,22 @@ export function AdminPage({ currentUser }: Props) {
                         </span>
                         <span
                           className={`rounded-md px-2 py-0.5 font-semibold ${
-                            u.hasGeminiKey || u.aiProvider === 'ollama'
+                            u.hasGeminiKey ||
+                            u.hasGroqKey ||
+                            u.aiProvider === 'ollama'
                               ? 'bg-slate-800 text-slate-200'
                               : 'bg-amber-500/15 text-amber-300'
                           }`}
                         >
                           {u.aiProvider === 'ollama'
                             ? 'Ollama'
-                            : u.hasGeminiKey
-                              ? `Gemini (${u.geminiModel || 'ativo'})`
-                              : 'Sem API Key'}
+                            : u.aiProvider === 'groq'
+                              ? u.hasGroqKey
+                                ? `Groq (${u.groqModel || 'ativo'})`
+                                : 'Groq sem API Key'
+                              : u.hasGeminiKey
+                                ? `Gemini (${u.geminiModel || 'ativo'})`
+                                : 'Sem API Key'}
                         </span>
                         <span className="rounded-md bg-slate-800/80 px-2 py-0.5 text-slate-300">
                           Módulos: {enabledModulesCount}/6

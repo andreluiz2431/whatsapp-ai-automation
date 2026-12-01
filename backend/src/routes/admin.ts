@@ -41,6 +41,8 @@ adminRouter.get('/overview', async (_req, res) => {
               aiProvider: true,
               geminiModel: true,
               geminiApiKey: true,
+              groqModel: true,
+              groqApiKey: true,
               dailyAiRequestLimit: true,
             },
           },
@@ -161,6 +163,8 @@ adminRouter.get('/overview', async (_req, res) => {
         aiProvider: u.settings?.aiProvider || 'gemini',
         geminiModel: u.settings?.geminiModel || '',
         hasGeminiKey: Boolean(u.settings?.geminiApiKey),
+        groqModel: u.settings?.groqModel || '',
+        hasGroqKey: Boolean(u.settings?.groqApiKey),
         dailyAiRequestLimit: u.settings?.dailyAiRequestLimit || 250,
         stats: {
           conversationsCount: u._count.conversations,

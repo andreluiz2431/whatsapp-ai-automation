@@ -8,6 +8,7 @@ import {
   getAiUsageSummary,
   getUserSettings,
   listAvailableGeminiModels,
+  listAvailableGroqModels,
   testAiConnection,
   transcribeAudioWithAi,
 } from '../services/aiService';
@@ -47,6 +48,8 @@ settingsRouter.put('/', async (req, res) => {
       aiProvider,
       geminiApiKey,
       geminiModel,
+      groqApiKey,
+      groqModel,
       ollamaBaseUrl,
       ollamaModel,
       aiAutoFallback,
@@ -115,7 +118,13 @@ settingsRouter.put('/', async (req, res) => {
 
     const sanitizeRouteChoice = (val: unknown): string => {
       const normalized = String(val ?? 'DEFAULT').trim().toLowerCase();
-      if (normalized === 'gemini' || normalized === 'ollama') return normalized;
+      if (
+        normalized === 'gemini' ||
+        normalized === 'groq' ||
+        normalized === 'ollama'
+      ) {
+        return normalized;
+      }
       return 'DEFAULT';
     };
 
@@ -133,6 +142,12 @@ settingsRouter.put('/', async (req, res) => {
           : {}),
         ...(geminiModel !== undefined
           ? { geminiModel: String(geminiModel).trim() }
+          : {}),
+        ...(groqApiKey !== undefined
+          ? { groqApiKey: String(groqApiKey).trim() }
+          : {}),
+        ...(groqModel !== undefined
+          ? { groqModel: String(groqModel).trim() || 'llama-3.3-70b-versatile' }
           : {}),
         ...(ollamaBaseUrl !== undefined
           ? { ollamaBaseUrl: String(ollamaBaseUrl).trim() }
@@ -288,7 +303,9 @@ settingsRouter.put('/', async (req, res) => {
       `Configurações atualizadas (Provedor IA: ${
         updated.aiProvider === 'gemini'
           ? `Gemini ${updated.geminiModel}`
-          : `Ollama ${updated.ollamaModel}`
+          : updated.aiProvider === 'groq'
+            ? `Groq ${updated.groqModel}`
+            : `Ollama ${updated.ollamaModel}`
       }${updated.enableImageReading ? ' • Leitura de Imagens ATIVA' : ''}${
         updated.businessHoursEnabled
           ? ` • Horário de Trabalho ATIVO (${
@@ -388,6 +405,16 @@ settingsRouter.get('/gemini-models', async (req, res) => {
   try {
     const userId = req.user!.id;
     const models = await listAvailableGeminiModels(userId);
+    res.json({ models });
+  } catch {
+    res.json({ models: [] });
+  }
+});
+
+settingsRouter.get('/groq-models', async (req, res) => {
+  try {
+    const userId = req.user!.id;
+    const models = await listAvailableGroqModels(userId);
     res.json({ models });
   } catch {
     res.json({ models: [] });

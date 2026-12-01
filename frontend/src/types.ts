@@ -35,6 +35,8 @@ export interface AdminUserRecord extends AuthUser {
   aiProvider: string;
   geminiModel: string;
   hasGeminiKey: boolean;
+  groqModel?: string;
+  hasGroqKey?: boolean;
   dailyAiRequestLimit: number;
   stats: {
     conversationsCount: number;
@@ -102,8 +104,10 @@ export interface CampaignRuntimeState {
   batchSentCounter: number;
 }
 
+export type AiProviderType = 'gemini' | 'groq' | 'ollama';
+
 export interface AiHealth {
-  provider: 'gemini' | 'ollama';
+  provider: AiProviderType;
   model: string;
   ready: boolean;
   details: string;
@@ -119,7 +123,7 @@ export interface AiUsageSummary {
   audioToday: number;
   requestsMonth: number;
   totalTokensMonth: number;
-  provider: 'gemini' | 'ollama';
+  provider: AiProviderType;
   model: string;
 }
 
@@ -352,14 +356,16 @@ export interface OffHoursTemplate {
   text: string;
 }
 
-export type AiProviderRouteChoice = 'DEFAULT' | 'gemini' | 'ollama';
+export type AiProviderRouteChoice = 'DEFAULT' | 'gemini' | 'groq' | 'ollama';
 
 export interface AppSettings {
   id: string;
   userId?: string;
-  aiProvider: 'gemini' | 'ollama';
+  aiProvider: AiProviderType;
   geminiApiKey: string;
   geminiModel: string;
+  groqApiKey?: string;
+  groqModel?: string;
   ollamaBaseUrl: string;
   ollamaModel: string;
   aiAutoFallback?: boolean;

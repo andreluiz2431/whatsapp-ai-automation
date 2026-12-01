@@ -3,6 +3,8 @@ import { config } from '../config';
 import { ensureUserDefaults, prisma } from '../db';
 import { emitUserEvent, logActivity } from './activityLog';
 
+export type AiProviderType = 'gemini' | 'groq' | 'ollama';
+
 export type AiUsageFeature =
   | 'chat'
   | 'vision'
@@ -22,7 +24,7 @@ export interface AiUsageSummary {
   audioToday: number;
   requestsMonth: number;
   totalTokensMonth: number;
-  provider: 'gemini' | 'ollama';
+  provider: AiProviderType;
   model: string;
 }
 
@@ -54,7 +56,7 @@ export interface AiReplyResult {
 }
 
 export interface AiHealthStatus {
-  provider: 'gemini' | 'ollama';
+  provider: AiProviderType;
   model: string;
   ready: boolean;
   details: string;
@@ -322,7 +324,7 @@ function extractMeaningfulTokens(text: string): string[] {
 }
 
 /**
- * Classificador ultrarrápido opcional (timeout curto de 2.5s) usando Gemini
+ * Classificador ultrarrápido opcional (timeout curto de 2.5s) usando Groq ou Gemini
  * apenas quando a busca local por categoria/palavras-chave não encontra correspondência exata.
  */
 async function classifyMessageCategoryFast(
@@ -330,10 +332,12 @@ async function classifyMessageCategoryFast(
   categories: string[],
   customerText: string
 ): Promise<string | null> {
-  const apiKey = (settings.geminiApiKey || '').trim();
-  if (!apiKey || categories.length < 2) return null;
+  if (categories.length < 2) return null;
 
-  const model = settings.geminiModel || config.geminiModel;
+  const geminiKey = (settings.geminiApiKey || '').trim();
+  const groqKey = (settings.groqApiKey || '').trim();
+  if (!geminiKey && !groqKey) return null;
+
   const prompt = [
     'Classifique a mensagem do cliente abaixo em EXATAMENTE UMA das categorias disponíveis, ou responda NENHUMA se for apenas saudação/assunto sem relação.',
     `Categorias disponíveis: ${categories.join(' | ')}`,
@@ -341,10 +345,63 @@ async function classifyMessageCategoryFast(
     'Responda APENAS o nome exato de uma categoria da lista acima ou a palavra NENHUMA, sem explicações.',
   ].join('\n');
 
+  const matchCategory = (rawText: string): string | null => {
+    const raw = rawText.trim().replace(/^["'`]+|["'`]+$/g, '');
+    if (!raw || normalizeSearchText(raw) === 'nenhuma') return null;
+
+    const normRaw = normalizeSearchText(raw);
+    const exact = categories.find((c) => normalizeSearchText(c) === normRaw);
+    if (exact) return exact;
+
+    const partial = categories.find(
+      (c) =>
+        normRaw.includes(normalizeSearchText(c)) ||
+        normalizeSearchText(c).includes(normRaw)
+    );
+    return partial || null;
+  };
+
+  // Prefere Groq (llama-3.1-8b-instant, ~150ms) se for o provedor principal ou se não houver chave Gemini
+  const tryGroqFirst =
+    Boolean(groqKey) && (settings.aiProvider === 'groq' || !geminiKey);
+
+  if (tryGroqFirst && groqKey) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        signal: AbortSignal.timeout(2500),
+        body: JSON.stringify({
+          model: 'llama-3.1-8b-instant',
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0,
+          max_tokens: 40,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const content = data.choices?.[0]?.message?.content || '';
+        const matched = matchCategory(content);
+        if (matched) return matched;
+        if (normalizeSearchText(content) === 'nenhuma') return null;
+      }
+    } catch {
+      // tenta Gemini se disponível
+    }
+  }
+
+  if (!geminiKey) return null;
+
+  const model = settings.geminiModel || config.geminiModel;
   try {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    )}:generateContent?key=${encodeURIComponent(geminiKey)}`;
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -362,22 +419,8 @@ async function classifyMessageCategoryFast(
     const visible = parts.filter((p) => !p.thought && p.text);
     const raw = (visible.length > 0 ? visible : parts)
       .map((p) => p.text || '')
-      .join('')
-      .trim()
-      .replace(/^["'`]+|["'`]+$/g, '');
-
-    if (!raw || normalizeSearchText(raw) === 'nenhuma') return null;
-
-    const normRaw = normalizeSearchText(raw);
-    const exact = categories.find((c) => normalizeSearchText(c) === normRaw);
-    if (exact) return exact;
-
-    const partial = categories.find(
-      (c) =>
-        normRaw.includes(normalizeSearchText(c)) ||
-        normalizeSearchText(c).includes(normRaw)
-    );
-    return partial || null;
+      .join('');
+    return matchCategory(raw);
   } catch {
     return null;
   }
@@ -773,6 +816,40 @@ export async function listAvailableGeminiModels(userId: string): Promise<string[
   }
 }
 
+export async function listAvailableGroqModels(userId: string): Promise<string[]> {
+  const settings = await getUserSettings(userId);
+  const apiKey = (settings.groqApiKey || '').trim();
+  if (!apiKey) return [];
+
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      data?: Array<{ id?: string; active?: boolean }>;
+    };
+    return (data.data || [])
+      .filter((m) => {
+        const id = (m.id || '').toLowerCase();
+        if (!id || m.active === false) return false;
+        // Filtra fora modelos de áudio/guard/tts para listar apenas modelos de chat/visão
+        return (
+          !id.includes('whisper') &&
+          !id.includes('guard') &&
+          !id.includes('tts') &&
+          !id.includes('playai') &&
+          !id.includes('distil-whisper')
+        );
+      })
+      .map((m) => m.id as string)
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
 export async function getAiUsageSummary(
   userId: string
 ): Promise<AiUsageSummary> {
@@ -803,11 +880,19 @@ export async function getAiUsageSummary(
     }),
   ]);
 
-  const provider = (settings.aiProvider || 'gemini') as 'gemini' | 'ollama';
+  const rawProvider = (settings.aiProvider || 'gemini').toLowerCase();
+  const provider: AiProviderType =
+    rawProvider === 'ollama'
+      ? 'ollama'
+      : rawProvider === 'groq'
+        ? 'groq'
+        : 'gemini';
   const model =
     provider === 'ollama'
       ? settings.ollamaModel || config.ollamaModel
-      : settings.geminiModel || config.geminiModel;
+      : provider === 'groq'
+        ? settings.groqModel || 'llama-3.3-70b-versatile'
+        : settings.geminiModel || config.geminiModel;
 
   return {
     requestsToday: todayAgg._count.id || 0,
@@ -826,7 +911,7 @@ export async function getAiUsageSummary(
 
 async function recordAiUsage(
   userId: string,
-  provider: 'gemini' | 'ollama',
+  provider: AiProviderType,
   model: string,
   feature: AiUsageFeature,
   inputTokens: number,
@@ -1109,12 +1194,153 @@ async function callOllama(
   return text;
 }
 
+async function callGroq(
+  userId: string,
+  apiKey: string,
+  model: string,
+  systemPrompt: string,
+  turns: ChatTurn[],
+  feature: AiUsageFeature,
+  temperature = 0.7
+): Promise<string> {
+  const cleanKey = (apiKey || '').trim();
+  if (!cleanKey) {
+    throw new Error(
+      'GROQ_API_KEY não configurada na sua conta. Crie uma chave grátis em console.groq.com/keys e adicione em Configurações IA.'
+    );
+  }
+
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    ...(turns.length > 0
+      ? turns.map((t) => ({ role: t.role, content: t.content }))
+      : [{ role: 'user', content: 'Olá' }]),
+  ];
+
+  const tryGroqModel = async (modelName: string) => {
+    const response = await fetch(
+      'https://api.groq.com/openai/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cleanKey}`,
+        },
+        signal: AbortSignal.timeout(45000),
+        body: JSON.stringify({
+          model: modelName,
+          messages,
+          temperature,
+          max_tokens: 2048,
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      const errText = await response.text();
+      return { ok: false as const, status: response.status, errText };
+    }
+
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+      };
+    };
+
+    const text = data.choices?.[0]?.message?.content?.trim();
+    if (!text) {
+      return {
+        ok: false as const,
+        status: 500,
+        errText: 'A Groq API retornou uma resposta vazia.',
+      };
+    }
+
+    const inputTokens =
+      data.usage?.prompt_tokens ??
+      Math.ceil(
+        (systemPrompt.length +
+          turns.reduce((a, t) => a + t.content.length, 0)) /
+          4
+      );
+    const outputTokens =
+      data.usage?.completion_tokens ?? Math.ceil(text.length / 4);
+    const totalTokens = data.usage?.total_tokens ?? inputTokens + outputTokens;
+
+    return { ok: true as const, text, inputTokens, outputTokens, totalTokens };
+  };
+
+  const targetModel = (model || '').trim() || 'llama-3.3-70b-versatile';
+  let lastStatus = 0;
+  let lastError = '';
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const res = await tryGroqModel(targetModel);
+    if (res.ok) {
+      await recordAiUsage(
+        userId,
+        'groq',
+        targetModel,
+        feature,
+        res.inputTokens,
+        res.outputTokens,
+        res.totalTokens
+      );
+      return res.text;
+    }
+    lastStatus = res.status;
+    lastError = res.errText;
+    if (res.status === 429 || res.status === 503) {
+      if (attempt < 2) await sleepMs(1200);
+    } else {
+      break;
+    }
+  }
+
+  // Fallback interno entre modelos Groq em caso de 429/404/503
+  if (lastStatus === 429 || lastStatus === 503 || lastStatus === 404) {
+    const fallbackCandidates = [
+      'llama-3.3-70b-versatile',
+      'meta-llama/llama-4-scout-17b-16e-instruct',
+      'llama-3.1-8b-instant',
+    ].filter((m) => m !== targetModel);
+
+    for (const fb of fallbackCandidates) {
+      const res = await tryGroqModel(fb);
+      if (res.ok) {
+        await recordAiUsage(
+          userId,
+          'groq',
+          fb,
+          feature,
+          res.inputTokens,
+          res.outputTokens,
+          res.totalTokens
+        );
+        await logActivity(
+          userId,
+          'AI',
+          `Modelo Groq "${targetModel}" indisponível (${lastStatus}); resposta gerada via fallback "${fb}".`,
+          'WARN'
+        );
+        return res.text;
+      }
+    }
+  }
+
+  throw new Error(`Erro Groq API (${lastStatus}): ${lastError.slice(0, 300)}`);
+}
+
 function resolveFeatureProvider(
   settings: UserSettings,
   feature: AiUsageFeature
-): 'gemini' | 'ollama' {
-  const main: 'gemini' | 'ollama' =
-    settings.aiProvider === 'ollama' ? 'ollama' : 'gemini';
+): AiProviderType {
+  const rawMain = (settings.aiProvider || 'gemini').toLowerCase();
+  const main: AiProviderType =
+    rawMain === 'ollama' ? 'ollama' : rawMain === 'groq' ? 'groq' : 'gemini';
 
   let choice = 'DEFAULT';
   switch (feature) {
@@ -1138,7 +1364,11 @@ function resolveFeatureProvider(
   }
 
   const normalized = choice.toLowerCase();
-  if (normalized === 'gemini' || normalized === 'ollama') {
+  if (
+    normalized === 'gemini' ||
+    normalized === 'groq' ||
+    normalized === 'ollama'
+  ) {
     return normalized;
   }
   return main;
@@ -1146,13 +1376,35 @@ function resolveFeatureProvider(
 
 function isProviderConfiguredForFallback(
   settings: UserSettings,
-  target: 'gemini' | 'ollama'
+  target: AiProviderType
 ): boolean {
   if (target === 'gemini') {
     return Boolean((settings.geminiApiKey || '').trim());
   }
+  if (target === 'groq') {
+    return Boolean((settings.groqApiKey || '').trim());
+  }
   return Boolean(
     (settings.ollamaBaseUrl || '').trim() && (settings.ollamaModel || '').trim()
+  );
+}
+
+/**
+ * Retorna a cadeia ordenada de provedores de fallback configurados na conta
+ * (prioriza provedores em nuvem ultrarrápidos antes do Ollama local).
+ */
+function getFallbackChain(
+  settings: UserSettings,
+  primary: AiProviderType
+): AiProviderType[] {
+  const preferredOrder: AiProviderType[] =
+    primary === 'gemini'
+      ? ['groq', 'ollama']
+      : primary === 'groq'
+        ? ['gemini', 'ollama']
+        : ['groq', 'gemini'];
+  return preferredOrder.filter((p) =>
+    isProviderConfiguredForFallback(settings, p)
   );
 }
 
@@ -1167,7 +1419,7 @@ const FEATURE_LABELS_PT: Record<AiUsageFeature, string> = {
 };
 
 async function runSingleProvider(
-  provider: 'gemini' | 'ollama',
+  provider: AiProviderType,
   settings: UserSettings,
   userId: string,
   systemPrompt: string,
@@ -1182,6 +1434,18 @@ async function runSingleProvider(
       userId,
       baseUrl,
       model,
+      systemPrompt,
+      turns,
+      feature,
+      temperature
+    );
+  }
+
+  if (provider === 'groq') {
+    return callGroq(
+      userId,
+      settings.groqApiKey || '',
+      settings.groqModel || 'llama-3.3-70b-versatile',
       systemPrompt,
       turns,
       feature,
@@ -1228,47 +1492,46 @@ async function invokeProvider(
       throw primaryErr;
     }
 
-    const secondary: 'gemini' | 'ollama' =
-      primary === 'ollama' ? 'gemini' : 'ollama';
-
-    if (!isProviderConfiguredForFallback(settings, secondary)) {
+    const fallbacks = getFallbackChain(settings, primary);
+    if (fallbacks.length === 0) {
       throw primaryErr;
     }
 
     const primaryMsg =
       primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
     const featureLabel = FEATURE_LABELS_PT[feature] || feature;
+    const errorsSummary: string[] = [`${primary.toUpperCase()}: ${primaryMsg}`];
 
-    console.warn(
-      `[AI][Fallback] (${featureLabel}) ${primary.toUpperCase()} falhou: ${primaryMsg} -> tentando ${secondary.toUpperCase()}`
-    );
-
-    await logActivity(
-      userId,
-      'AI',
-      `Fallback automático (${featureLabel}): ${primary.toUpperCase()} falhou (${primaryMsg}). Alternando automaticamente para ${secondary.toUpperCase()}...`,
-      'WARN'
-    );
-
-    try {
-      return await runSingleProvider(
-        secondary,
-        settings,
-        userId,
-        systemPrompt,
-        turns,
-        feature,
-        temperature
+    for (const nextProvider of fallbacks) {
+      console.warn(
+        `[AI][Fallback] (${featureLabel}) ${primary.toUpperCase()} falhou -> tentando ${nextProvider.toUpperCase()}`
       );
-    } catch (secondaryErr) {
-      const secondaryMsg =
-        secondaryErr instanceof Error
-          ? secondaryErr.message
-          : String(secondaryErr);
-      const fullError = `Falha nos dois provedores (${featureLabel}) — ${primary.toUpperCase()}: ${primaryMsg} | Fallback ${secondary.toUpperCase()}: ${secondaryMsg}`;
-      console.error(`[AI][Fallback][ERROR] ${fullError}`);
-      throw new Error(fullError);
+      await logActivity(
+        userId,
+        'AI',
+        `Fallback automático (${featureLabel}): alternando para ${nextProvider.toUpperCase()} após falha em ${primary.toUpperCase()} (${primaryMsg}).`,
+        'WARN'
+      );
+
+      try {
+        return await runSingleProvider(
+          nextProvider,
+          settings,
+          userId,
+          systemPrompt,
+          turns,
+          feature,
+          temperature
+        );
+      } catch (fbErr) {
+        const fbMsg = fbErr instanceof Error ? fbErr.message : String(fbErr);
+        errorsSummary.push(`Fallback ${nextProvider.toUpperCase()}: ${fbMsg}`);
+      }
     }
+
+    const fullError = `Falha nos provedores (${featureLabel}) — ${errorsSummary.join(' | ')}`;
+    console.error(`[AI][Fallback][ERROR] ${fullError}`);
+    throw new Error(fullError);
   }
 }
 
@@ -1610,7 +1873,33 @@ export async function generateMessageVariation(
 
 export async function checkAiHealth(userId: string): Promise<AiHealthStatus> {
   const settings = await getUserSettings(userId);
-  const provider = (settings.aiProvider || 'gemini') as 'gemini' | 'ollama';
+  const rawProvider = (settings.aiProvider || 'gemini').toLowerCase();
+  const provider: AiProviderType =
+    rawProvider === 'ollama'
+      ? 'ollama'
+      : rawProvider === 'groq'
+        ? 'groq'
+        : 'gemini';
+
+  if (provider === 'groq') {
+    const apiKey = (settings.groqApiKey || '').trim();
+    const model = settings.groqModel || 'llama-3.3-70b-versatile';
+    if (!apiKey) {
+      return {
+        provider: 'groq',
+        model,
+        ready: false,
+        details:
+          'Configure sua chave gratuita da Groq (console.groq.com/keys) em Configurações IA.',
+      };
+    }
+    return {
+      provider: 'groq',
+      model,
+      ready: true,
+      details: 'Groq API (Free Tier • Ultrarrápido) configurada na sua conta.',
+    };
+  }
 
   if (provider === 'ollama') {
     const baseUrl = (settings.ollamaBaseUrl || config.ollamaBaseUrl).replace(
@@ -1913,45 +2202,130 @@ export async function analyzeImageWithAi(
     );
   };
 
+  const runGroqVision = async (): Promise<{
+    description: string;
+    modelUsed: string;
+  }> => {
+    const apiKey = (settings.groqApiKey || '').trim();
+    if (!apiKey) {
+      throw new Error(
+        'GROQ_API_KEY não configurada na sua conta para leitura de imagens.'
+      );
+    }
+    const configured = (settings.groqModel || '').trim();
+    const model =
+      configured.toLowerCase().includes('llama-4') ||
+      configured.toLowerCase().includes('vision')
+        ? configured
+        : 'meta-llama/llama-4-scout-17b-16e-instruct';
+
+    const response = await fetch(
+      'https://api.groq.com/openai/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: AbortSignal.timeout(45000),
+        body: JSON.stringify({
+          model,
+          temperature: 0.3,
+          max_tokens: 500,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: fullPrompt },
+                {
+                  type: 'image_url',
+                  image_url: {
+                    url: `data:${mimeType || 'image/jpeg'};base64,${base64Data}`,
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(
+        `Erro Groq Vision (${response.status}): ${errText.slice(0, 260)}`
+      );
+    }
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+      };
+    };
+    const description = data.choices?.[0]?.message?.content?.trim();
+    if (!description) {
+      throw new Error('Groq não retornou descrição para a imagem.');
+    }
+    await recordAiUsage(
+      userId,
+      'groq',
+      model,
+      'vision',
+      data.usage?.prompt_tokens ?? 350,
+      data.usage?.completion_tokens ?? Math.ceil(description.length / 4),
+      data.usage?.total_tokens
+    );
+    return { description, modelUsed: model };
+  };
+
+  const executeVision = async (provider: AiProviderType) => {
+    if (provider === 'ollama') return runOllamaVision();
+    if (provider === 'groq') return runGroqVision();
+    return runGeminiVision();
+  };
+
   try {
-    return primaryProvider === 'ollama'
-      ? await runOllamaVision()
-      : await runGeminiVision();
+    return await executeVision(primaryProvider);
   } catch (primaryErr) {
     if (!settings.aiAutoFallback) {
       throw primaryErr;
     }
-    const secondary: 'gemini' | 'ollama' =
-      primaryProvider === 'ollama' ? 'gemini' : 'ollama';
-    if (!isProviderConfiguredForFallback(settings, secondary)) {
+    const fallbacks = getFallbackChain(settings, primaryProvider);
+    if (fallbacks.length === 0) {
       throw primaryErr;
     }
 
     const primaryMsg =
       primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-    console.warn(
-      `[AI][Vision][Fallback] ${primaryProvider.toUpperCase()} falhou: ${primaryMsg} -> tentando ${secondary.toUpperCase()}`
-    );
-    await logActivity(
-      userId,
-      'AI',
-      `Fallback automático (Leitura de Imagens): ${primaryProvider.toUpperCase()} falhou (${primaryMsg}). Alternando para ${secondary.toUpperCase()}...`,
-      'WARN'
-    );
+    const errorsSummary: string[] = [
+      `${primaryProvider.toUpperCase()}: ${primaryMsg}`,
+    ];
 
-    try {
-      return secondary === 'ollama'
-        ? await runOllamaVision()
-        : await runGeminiVision();
-    } catch (secondaryErr) {
-      const secondaryMsg =
-        secondaryErr instanceof Error
-          ? secondaryErr.message
-          : String(secondaryErr);
-      const fullError = `Falha nos dois provedores (Leitura de Imagens) — ${primaryProvider.toUpperCase()}: ${primaryMsg} | Fallback ${secondary.toUpperCase()}: ${secondaryMsg}`;
-      console.error(`[AI][Vision][Fallback][ERROR] ${fullError}`);
-      throw new Error(fullError);
+    for (const nextProvider of fallbacks) {
+      console.warn(
+        `[AI][Vision][Fallback] ${primaryProvider.toUpperCase()} falhou -> tentando ${nextProvider.toUpperCase()}`
+      );
+      await logActivity(
+        userId,
+        'AI',
+        `Fallback automático (Leitura de Imagens): alternando para ${nextProvider.toUpperCase()} após falha em ${primaryProvider.toUpperCase()} (${primaryMsg}).`,
+        'WARN'
+      );
+      try {
+        return await executeVision(nextProvider);
+      } catch (fbErr) {
+        const fbMsg = fbErr instanceof Error ? fbErr.message : String(fbErr);
+        errorsSummary.push(`Fallback ${nextProvider.toUpperCase()}: ${fbMsg}`);
+      }
     }
+
+    const fullError = `Falha nos provedores (Leitura de Imagens) — ${errorsSummary.join(
+      ' | '
+    )}`;
+    console.error(`[AI][Vision][Fallback][ERROR] ${fullError}`);
+    throw new Error(fullError);
   }
 }
 
@@ -2363,11 +2737,11 @@ export async function categorizeTrainingExamplesWithAi(
   }
 
   const settings = await getUserSettings(userId);
-  let activeProvider: 'gemini' | 'ollama' = resolveFeatureProvider(
+  let activeProvider: AiProviderType = resolveFeatureProvider(
     settings,
     'training'
   );
-  let switchedProviderForRun = false;
+  const failedProvidersInRun = new Set<AiProviderType>();
 
   let categorizedCount = 0;
   // Quando re-categorizamos TODOS (onlyUncategorized=false), começamos do zero para eliminar categorias genéricas antigas
@@ -2463,29 +2837,37 @@ export async function categorizeTrainingExamplesWithAi(
     } catch (primaryErr) {
       const primaryMsg =
         primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-      const secondary: 'gemini' | 'ollama' =
-        activeProvider === 'ollama' ? 'gemini' : 'ollama';
+      failedProvidersInRun.add(activeProvider);
 
-      if (
-        !switchedProviderForRun &&
-        settings.aiAutoFallback &&
-        isProviderConfiguredForFallback(settings, secondary)
-      ) {
+      const candidates = settings.aiAutoFallback
+        ? getFallbackChain(settings, activeProvider).filter(
+            (p) => !failedProvidersInRun.has(p)
+          )
+        : [];
+
+      if (candidates.length === 0) {
+        throw primaryErr;
+      }
+
+      const errorsSummary: string[] = [
+        `${activeProvider.toUpperCase()}: ${primaryMsg}`,
+      ];
+      let recovered = false;
+
+      for (const nextProvider of candidates) {
         console.warn(
-          `[AI][Categorize][Fallback] ${activeProvider.toUpperCase()} falhou (${primaryMsg}) -> fixando ${secondary.toUpperCase()} para concluir os lotes restantes.`
+          `[AI][Categorize][Fallback] ${activeProvider.toUpperCase()} falhou (${primaryMsg}) -> fixando ${nextProvider.toUpperCase()} para concluir os lotes restantes.`
         );
         await logActivity(
           userId,
           'AI',
-          `Fallback automático (Categorização IA): ${activeProvider.toUpperCase()} falhou (${primaryMsg}). Alternando os lotes restantes para ${secondary.toUpperCase()}...`,
+          `Fallback automático (Categorização IA): ${activeProvider.toUpperCase()} falhou (${primaryMsg}). Alternando os lotes restantes para ${nextProvider.toUpperCase()}...`,
           'WARN'
         );
-        activeProvider = secondary;
-        switchedProviderForRun = true;
 
         try {
           const fallbackRaw = await runSingleProvider(
-            secondary,
+            nextProvider,
             settings,
             userId,
             systemPrompt,
@@ -2494,19 +2876,22 @@ export async function categorizeTrainingExamplesWithAi(
             0.25
           );
           parsedItems = parseCategorizationJson(fallbackRaw);
-        } catch (secondaryErr) {
-          const secondaryMsg =
-            secondaryErr instanceof Error
-              ? secondaryErr.message
-              : String(secondaryErr);
-          const fullErr = `Falha na categorização nos dois provedores — ${
-            secondary === 'gemini' ? 'OLLAMA' : 'GEMINI'
-          }: ${primaryMsg} | Fallback ${secondary.toUpperCase()}: ${secondaryMsg}`;
-          console.error(`[AI][Categorize][ERROR] ${fullErr}`);
-          throw new Error(fullErr);
+          activeProvider = nextProvider;
+          recovered = true;
+          break;
+        } catch (fbErr) {
+          failedProvidersInRun.add(nextProvider);
+          const fbMsg = fbErr instanceof Error ? fbErr.message : String(fbErr);
+          errorsSummary.push(`Fallback ${nextProvider.toUpperCase()}: ${fbMsg}`);
         }
-      } else {
-        throw primaryErr;
+      }
+
+      if (!recovered) {
+        const fullErr = `Falha na categorização nos provedores — ${errorsSummary.join(
+          ' | '
+        )}`;
+        console.error(`[AI][Categorize][ERROR] ${fullErr}`);
+        throw new Error(fullErr);
       }
     }
 

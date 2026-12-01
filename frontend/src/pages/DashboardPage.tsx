@@ -378,7 +378,9 @@ export function DashboardPage({
           <p className="mt-2 text-lg font-bold text-white">
             {overview?.aiHealth.provider === 'ollama'
               ? 'Ollama (Local)'
-              : 'Google Gemini'}
+              : overview?.aiHealth.provider === 'groq'
+                ? 'Groq API (Free)'
+                : 'Google Gemini'}
           </p>
           <p
             className={`mt-1 truncate text-xs ${

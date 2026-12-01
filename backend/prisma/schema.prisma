@@ -49,17 +49,19 @@ model UserSettings {
   id                         String    @id @default(cuid())
   userId                     String    @unique
   user                       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  aiProvider                 String    @default("gemini") // gemini | ollama
+  aiProvider                 String    @default("gemini") // gemini | groq | ollama
   geminiApiKey               String    @default("")
   geminiModel                String    @default("gemini-3.8-flash")
+  groqApiKey                 String    @default("")
+  groqModel                  String    @default("llama-3.3-70b-versatile")
   ollamaBaseUrl              String    @default("http://localhost:11434")
   ollamaModel                String    @default("llama3.2")
   aiAutoFallback             Boolean   @default(false)
-  aiProviderChat             String    @default("DEFAULT") // DEFAULT | gemini | ollama
-  aiProviderCampaign         String    @default("DEFAULT") // DEFAULT | gemini | ollama
-  aiProviderTraining         String    @default("DEFAULT") // DEFAULT | gemini | ollama
-  aiProviderSummary          String    @default("DEFAULT") // DEFAULT | gemini | ollama
-  aiProviderVision           String    @default("DEFAULT") // DEFAULT | gemini | ollama
+  aiProviderChat             String    @default("DEFAULT") // DEFAULT | gemini | groq | ollama
+  aiProviderCampaign         String    @default("DEFAULT") // DEFAULT | gemini | groq | ollama
+  aiProviderTraining         String    @default("DEFAULT") // DEFAULT | gemini | groq | ollama
+  aiProviderSummary          String    @default("DEFAULT") // DEFAULT | gemini | groq | ollama
+  aiProviderVision           String    @default("DEFAULT") // DEFAULT | gemini | groq | ollama
   globalAutomationPaused     Boolean   @default(false)
   autoPauseOnManualSend      Boolean   @default(true)
   autoSummarizeConversations Boolean   @default(false)
