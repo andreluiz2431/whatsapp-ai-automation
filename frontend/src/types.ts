@@ -352,6 +352,8 @@ export interface OffHoursTemplate {
   text: string;
 }
 
+export type AiProviderRouteChoice = 'DEFAULT' | 'gemini' | 'ollama';
+
 export interface AppSettings {
   id: string;
   userId?: string;
@@ -360,6 +362,12 @@ export interface AppSettings {
   geminiModel: string;
   ollamaBaseUrl: string;
   ollamaModel: string;
+  aiAutoFallback?: boolean;
+  aiProviderChat?: AiProviderRouteChoice;
+  aiProviderCampaign?: AiProviderRouteChoice;
+  aiProviderTraining?: AiProviderRouteChoice;
+  aiProviderSummary?: AiProviderRouteChoice;
+  aiProviderVision?: AiProviderRouteChoice;
   globalAutomationPaused: boolean;
   autoPauseOnManualSend: boolean;
   autoSummarizeConversations: boolean;

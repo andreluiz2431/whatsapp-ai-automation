@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Save,
   ShieldAlert,
+  Shuffle,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -40,6 +41,7 @@ import {
 import { api } from '../lib/api';
 import {
   AiHealth,
+  AiProviderRouteChoice,
   AppSettings,
   AuthUser,
   BusinessHoursStatus,
@@ -49,6 +51,7 @@ import {
 
 type BlockId =
   | 'provider'
+  | 'routing'
   | 'style'
   | 'behavior'
   | 'businessHours'
@@ -58,6 +61,7 @@ type BlockId =
 
 const ALL_BLOCK_IDS: BlockId[] = [
   'provider',
+  'routing',
   'style',
   'behavior',
   'businessHours',
@@ -74,6 +78,14 @@ const BLOCK_KEYS: Record<BlockId, Array<keyof AppSettings>> = {
     'ollamaBaseUrl',
     'ollamaModel',
     'dailyAiRequestLimit',
+  ],
+  routing: [
+    'aiAutoFallback',
+    'aiProviderChat',
+    'aiProviderCampaign',
+    'aiProviderTraining',
+    'aiProviderSummary',
+    'aiProviderVision',
   ],
   style: [
     'trainingFlexibility',
@@ -410,6 +422,7 @@ export function SettingsPage({ user }: Props) {
   // Estado de expansão estilo dropdown (clique fixa aberto; passar mouse expande suavemente)
   const [pinnedBlocks, setPinnedBlocks] = useState<Record<BlockId, boolean>>({
     provider: false,
+    routing: false,
     style: false,
     behavior: false,
     businessHours: false,
@@ -504,6 +517,7 @@ export function SettingsPage({ user }: Props) {
   const blockChangedCounts = useMemo<Record<BlockId, number>>(() => {
     const counts: Record<BlockId, number> = {
       provider: 0,
+      routing: 0,
       style: 0,
       behavior: 0,
       businessHours: 0,
@@ -1010,6 +1024,66 @@ export function SettingsPage({ user }: Props) {
       ? `Google Gemini • Modelo: ${settings.geminiModel || 'não definido'} • Chave: ${settings.geminiApiKey ? 'configurada' : 'pendente'} • Limite: ${settings.dailyAiRequestLimit || 250}/dia`
       : `Ollama Local • ${settings.ollamaModel || 'llama3.2'} (${settings.ollamaBaseUrl}) • Limite: ${settings.dailyAiRequestLimit || 250}/dia`;
 
+  const mainProviderLabel =
+    settings.aiProvider === 'ollama' ? 'Ollama' : 'Gemini';
+  const hasGeminiConfigured = Boolean((settings.geminiApiKey || '').trim());
+  const hasOllamaConfigured = Boolean(
+    (settings.ollamaBaseUrl || '').trim() && (settings.ollamaModel || '').trim()
+  );
+  const hasBothProvidersConfigured = hasGeminiConfigured && hasOllamaConfigured;
+
+  const routingRows: Array<{
+    key:
+      | 'aiProviderChat'
+      | 'aiProviderCampaign'
+      | 'aiProviderTraining'
+      | 'aiProviderSummary'
+      | 'aiProviderVision';
+    label: string;
+    description: string;
+  }> = [
+    {
+      key: 'aiProviderChat',
+      label: 'Respostas no WhatsApp (Atendimento)',
+      description: 'Atendimento automático e botão manual "Responder com IA".',
+    },
+    {
+      key: 'aiProviderCampaign',
+      label: 'Campanhas Anti-Ban (Variação IA)',
+      description: 'Reescrita natural de mensagens para evitar disparos idênticos.',
+    },
+    {
+      key: 'aiProviderTraining',
+      label: 'Treinamento, Simulador & Caracterizador',
+      description: 'Chat simulador, análise de conversas e categorização automática.',
+    },
+    {
+      key: 'aiProviderSummary',
+      label: 'Resumos (Conversas & Diário)',
+      description: 'Resumo executivo por atendimento e resumo diário do Dashboard.',
+    },
+    {
+      key: 'aiProviderVision',
+      label: 'Leitura de Imagens (Visão IA)',
+      description:
+        'Análise de comprovantes, prints e fotos (Ollama exige modelo multimodal como gemma3/llava).',
+    },
+  ];
+
+  const customRouteCount = routingRows.filter(
+    (r) => (settings[r.key] || 'DEFAULT') !== 'DEFAULT'
+  ).length;
+
+  const routingSummary = `${
+    settings.aiAutoFallback
+      ? 'Fallback automático ATIVO (Gemini ↔ Ollama)'
+      : 'Fallback automático desativado'
+  } • ${
+    customRouteCount > 0
+      ? `${customRouteCount} função(ões) personalizada(s)`
+      : `Todas as funções no Padrão (${mainProviderLabel})`
+  }`;
+
   const toneLabel =
     RESPONSE_TONE_OPTIONS.find((o) => o.value === settings.responseTone)
       ?.label || 'Consultivo';
@@ -1305,6 +1379,216 @@ export function SettingsPage({ user }: Props) {
                   : `✗ ${testResult.error}`}
               </span>
             )}
+          </div>
+        </SettingsAccordionBlock>
+
+        {/* 2. Distribuição de IAs por Função & Fallback Automático */}
+        <SettingsAccordionBlock
+          id="routing"
+          icon={<Shuffle className="h-5 w-5 text-sky-400" />}
+          title="Distribuição de IAs por Função & Fallback Automático"
+          summary={routingSummary}
+          badge={
+            settings.aiAutoFallback ? (
+              <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                Fallback Ativo
+              </span>
+            ) : customRouteCount > 0 ? (
+              <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300">
+                Personalizado
+              </span>
+            ) : (
+              <span className="hidden rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-400 sm:inline-block">
+                Padrão
+              </span>
+            )
+          }
+          isExpanded={pinnedBlocks.routing || hoveredBlock === 'routing'}
+          isPinned={pinnedBlocks.routing}
+          changedCount={blockChangedCounts.routing}
+          isSaving={savingBlock === 'routing' || savingAll}
+          justSaved={Boolean(justSavedBlocks.routing)}
+          onTogglePin={() => handleTogglePin('routing')}
+          onMouseEnter={() => handleCardMouseEnter('routing')}
+          onMouseLeave={() => handleCardMouseLeave('routing')}
+          onFocusOrInteract={() => handleBlockInteract('routing')}
+          onSaveBlock={() => void handleSaveSingleBlock('routing')}
+          onResetBlock={() => handleResetSingleBlock('routing')}
+        >
+          {/* Toggle de Fallback / Balanceamento Automático */}
+          <div
+            className={`rounded-xl border p-4 transition ${
+              settings.aiAutoFallback
+                ? 'border-emerald-500/40 bg-emerald-500/5'
+                : 'border-slate-800 bg-slate-950/60'
+            }`}
+          >
+            <label className="flex cursor-pointer items-start gap-3 text-sm">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.aiAutoFallback)}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    aiAutoFallback: e.target.checked,
+                  })
+                }
+                className="mt-1 accent-emerald-500"
+              />
+              <div className="flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-semibold text-white">
+                    Ativar Balanceamento / Fallback Automático (Ollama ↔ Gemini)
+                  </p>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      hasBothProvidersConfigured
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    {hasBothProvidersConfigured
+                      ? 'Gemini + Ollama configurados'
+                      : 'Configure as 2 IAs acima'}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                  Se a IA escolhida para uma função falhar (ex.: PC/túnel do Ollama desligado, erro de rede ou limite/cota do Gemini Free Tier <code>429</code>/<code>503</code>), o ZapFlow AI alterna automaticamente para a outra IA configurada sem deixar o cliente sem resposta.
+                </p>
+              </div>
+            </label>
+          </div>
+
+          {/* Atalhos rápidos de distribuição */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-400">
+              Combinações rápidas:
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setSettings({
+                  ...settings,
+                  aiProviderChat: 'DEFAULT',
+                  aiProviderCampaign: 'DEFAULT',
+                  aiProviderTraining: 'DEFAULT',
+                  aiProviderSummary: 'DEFAULT',
+                  aiProviderVision: 'DEFAULT',
+                })
+              }
+              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+            >
+              Tudo no Padrão ({mainProviderLabel})
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setSettings({
+                  ...settings,
+                  aiAutoFallback: true,
+                  aiProviderChat: 'ollama',
+                  aiProviderCampaign: 'ollama',
+                  aiProviderTraining: 'gemini',
+                  aiProviderSummary: 'gemini',
+                  aiProviderVision: 'gemini',
+                })
+              }
+              className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20"
+            >
+              Híbrido: Ollama no Chat/Campanhas + Gemini no restante
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setSettings({
+                  ...settings,
+                  aiAutoFallback: true,
+                  aiProviderChat: 'gemini',
+                  aiProviderCampaign: 'ollama',
+                  aiProviderTraining: 'ollama',
+                  aiProviderSummary: 'ollama',
+                  aiProviderVision: 'gemini',
+                })
+              }
+              className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
+            >
+              Híbrido: Gemini no Chat/Visão + Ollama em Campanhas/Treino
+            </button>
+          </div>
+
+          {/* Escolha individual por função */}
+          <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60">
+            {routingRows.map((row) => {
+              const currentChoice: AiProviderRouteChoice =
+                (settings[row.key] as AiProviderRouteChoice | undefined) ||
+                'DEFAULT';
+              const options: Array<{
+                value: AiProviderRouteChoice;
+                label: string;
+              }> = [
+                { value: 'DEFAULT', label: `Padrão (${mainProviderLabel})` },
+                { value: 'gemini', label: 'Gemini' },
+                { value: 'ollama', label: 'Ollama' },
+              ];
+              return (
+                <div
+                  key={row.key}
+                  className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-white">
+                      {row.label}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {row.description}
+                    </p>
+                  </div>
+                  <div className="inline-flex shrink-0 rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-[11px] font-semibold">
+                    {options.map((opt) => {
+                      const active = currentChoice === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            setSettings({
+                              ...settings,
+                              [row.key]: opt.value,
+                            })
+                          }
+                          className={`rounded-lg px-2.5 py-1 transition ${
+                            active
+                              ? opt.value === 'ollama'
+                                ? 'bg-sky-500/25 text-sky-200'
+                                : opt.value === 'gemini'
+                                  ? 'bg-emerald-500/25 text-emerald-200'
+                                  : 'bg-slate-700 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* Linha informativa para Áudio */}
+            <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-white">
+                  Transcrição de Áudios (Áudio IA)
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Áudio nativo utiliza sua chave gratuita do Google Gemini (o Ollama não transcreve áudios nativamente).
+                </p>
+              </div>
+              <span className="inline-flex shrink-0 items-center self-start rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 sm:self-center">
+                Gemini (nativo)
+              </span>
+            </div>
           </div>
         </SettingsAccordionBlock>
 
@@ -2120,7 +2404,9 @@ export function SettingsPage({ user }: Props) {
             </div>
           </label>
 
-          {settings.aiProvider === 'gemini' && (
+          {(settings.aiProvider === 'gemini' ||
+            settings.aiProviderVision === 'gemini' ||
+            settings.aiAutoFallback) && (
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-400">
                 Modelo Gemini para Leitura de Imagens (opcional — deixe vazio para usar o modelo principal)

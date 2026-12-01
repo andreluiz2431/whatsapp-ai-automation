@@ -755,6 +755,7 @@ async function callOllama(
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(45000),
     body: JSON.stringify({
       model,
       messages,
@@ -792,16 +793,72 @@ async function callOllama(
   return text;
 }
 
-async function invokeProvider(
+function resolveFeatureProvider(
+  settings: UserSettings,
+  feature: AiUsageFeature
+): 'gemini' | 'ollama' {
+  const main: 'gemini' | 'ollama' =
+    settings.aiProvider === 'ollama' ? 'ollama' : 'gemini';
+
+  let choice = 'DEFAULT';
+  switch (feature) {
+    case 'chat':
+      choice = settings.aiProviderChat || 'DEFAULT';
+      break;
+    case 'variation':
+      choice = settings.aiProviderCampaign || 'DEFAULT';
+      break;
+    case 'training':
+      choice = settings.aiProviderTraining || 'DEFAULT';
+      break;
+    case 'summary':
+      choice = settings.aiProviderSummary || 'DEFAULT';
+      break;
+    case 'vision':
+      choice = settings.aiProviderVision || 'DEFAULT';
+      break;
+    default:
+      choice = 'DEFAULT';
+  }
+
+  const normalized = choice.toLowerCase();
+  if (normalized === 'gemini' || normalized === 'ollama') {
+    return normalized;
+  }
+  return main;
+}
+
+function isProviderConfiguredForFallback(
+  settings: UserSettings,
+  target: 'gemini' | 'ollama'
+): boolean {
+  if (target === 'gemini') {
+    return Boolean((settings.geminiApiKey || '').trim());
+  }
+  return Boolean(
+    (settings.ollamaBaseUrl || '').trim() && (settings.ollamaModel || '').trim()
+  );
+}
+
+const FEATURE_LABELS_PT: Record<AiUsageFeature, string> = {
+  chat: 'Atendimento WhatsApp',
+  variation: 'Campanhas Anti-Ban',
+  training: 'Treinamento IA',
+  summary: 'Resumos IA',
+  vision: 'Leitura de Imagens',
+  audio: 'Transcrição de Áudios',
+  test: 'Teste de Conexão',
+};
+
+async function runSingleProvider(
+  provider: 'gemini' | 'ollama',
+  settings: UserSettings,
   userId: string,
   systemPrompt: string,
   turns: ChatTurn[],
-  feature: AiUsageFeature = 'chat',
-  temperature = 0.7
+  feature: AiUsageFeature,
+  temperature: number
 ): Promise<string> {
-  const settings = await getUserSettings(userId);
-  const provider = settings.aiProvider || 'gemini';
-
   if (provider === 'ollama') {
     const baseUrl = settings.ollamaBaseUrl || config.ollamaBaseUrl;
     const model = settings.ollamaModel || config.ollamaModel;
@@ -827,6 +884,78 @@ async function invokeProvider(
     feature,
     temperature
   );
+}
+
+async function invokeProvider(
+  userId: string,
+  systemPrompt: string,
+  turns: ChatTurn[],
+  feature: AiUsageFeature = 'chat',
+  temperature = 0.7
+): Promise<string> {
+  const settings = await getUserSettings(userId);
+  const primary = resolveFeatureProvider(settings, feature);
+
+  try {
+    return await runSingleProvider(
+      primary,
+      settings,
+      userId,
+      systemPrompt,
+      turns,
+      feature,
+      temperature
+    );
+  } catch (primaryErr) {
+    // Em 'test' testamos diretamente o provedor principal selecionado sem mascarar erros
+    if (feature === 'test' || !settings.aiAutoFallback) {
+      throw primaryErr;
+    }
+
+    const secondary: 'gemini' | 'ollama' =
+      primary === 'ollama' ? 'gemini' : 'ollama';
+
+    if (!isProviderConfiguredForFallback(settings, secondary)) {
+      throw primaryErr;
+    }
+
+    const primaryMsg =
+      primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    const featureLabel = FEATURE_LABELS_PT[feature] || feature;
+
+    await logActivity(
+      userId,
+      'AI',
+      `Fallback automático (${featureLabel}): ${primary.toUpperCase()} falhou (${primaryMsg.slice(
+        0,
+        140
+      )}). Alternando automaticamente para ${secondary.toUpperCase()}...`,
+      'WARN'
+    );
+
+    try {
+      return await runSingleProvider(
+        secondary,
+        settings,
+        userId,
+        systemPrompt,
+        turns,
+        feature,
+        temperature
+      );
+    } catch (secondaryErr) {
+      const secondaryMsg =
+        secondaryErr instanceof Error
+          ? secondaryErr.message
+          : String(secondaryErr);
+      throw new Error(
+        `Falha nos dois provedores (${primary.toUpperCase()}: ${primaryMsg.slice(
+          0,
+          120
+        )} | Fallback ${secondary.toUpperCase()}: ${secondaryMsg.slice(0, 120)})`
+      );
+    }
+  }
 }
 
 export async function generateConversationReply(
@@ -1003,9 +1132,12 @@ export async function generateConversationSummary(
   const systemPrompt =
     'Você é um analista de atendimento executivo. Gere um resumo objetivo em português com: 1) Assunto/Interesse principal, 2) Status atual da conversa, 3) Próximo passo recomendado. Máximo de 4 frases ou tópicos curtos.';
 
-  const summary = await invokeProvider(userId, systemPrompt, [
-    { role: 'user', content: `Resuma esta conversa de WhatsApp:\n\n${transcript}` },
-  ]);
+  const summary = await invokeProvider(
+    userId,
+    systemPrompt,
+    [{ role: 'user', content: `Resuma esta conversa de WhatsApp:\n\n${transcript}` }],
+    'summary'
+  );
 
   await prisma.conversation.update({
     where: { id: conversationId },
@@ -1101,12 +1233,17 @@ export async function generateDailyExecutiveSummary(
   const systemPrompt =
     'Você é um gerente de operações de atendimento. Gere um Resumo Executivo do Dia em português do Brasil claro e estruturado com tópicos: Visão Geral, Principais Temas dos Clientes, Desempenho da IA/Campanhas e Alertas/Recomendações.';
 
-  const summary = await invokeProvider(userId, systemPrompt, [
-    {
-      role: 'user',
-      content: `Dados do dia:\n${statsText}\n\nAmostra recente das conversas:\n${sampleTranscript}`,
-    },
-  ]);
+  const summary = await invokeProvider(
+    userId,
+    systemPrompt,
+    [
+      {
+        role: 'user',
+        content: `Dados do dia:\n${statsText}\n\nAmostra recente das conversas:\n${sampleTranscript}`,
+      },
+    ],
+    'summary'
+  );
 
   await prisma.userSettings.update({
     where: { userId },
@@ -1129,12 +1266,17 @@ export async function generateMessageVariation(
     const systemPrompt =
       'Você reescreve mensagens curtas de WhatsApp criando pequenas variações naturais na saudação e na fraseologia para evitar textos idênticos em massa. Mantenha 100% do sentido original, o nome do contato e qualquer link/informação importante. Retorne APENAS a mensagem final, sem aspas nem explicações.';
 
-    const varied = await invokeProvider(userId, systemPrompt, [
-      {
-        role: 'user',
-        content: `Crie uma variação natural e humana desta mensagem para ${contactName}:\n\n${renderedTemplate}`,
-      },
-    ]);
+    const varied = await invokeProvider(
+      userId,
+      systemPrompt,
+      [
+        {
+          role: 'user',
+          content: `Crie uma variação natural e humana desta mensagem para ${contactName}:\n\n${renderedTemplate}`,
+        },
+      ],
+      'variation'
+    );
 
     return varied || renderedTemplate;
   } catch {
@@ -1225,7 +1367,8 @@ export async function testAiConnection(userId: string): Promise<{
     const reply = await invokeProvider(
       userId,
       'Responda de forma muito curta em português confirmando que o motor de IA está ativo.',
-      [{ role: 'user', content: 'Teste de conexão. Tudo funcionando?' }]
+      [{ role: 'user', content: 'Teste de conexão. Tudo funcionando?' }],
+      'test'
     );
     return { ok: true, reply };
   } catch (err) {
@@ -1247,7 +1390,7 @@ export async function analyzeImageWithAi(
   caption?: string
 ): Promise<{ description: string; modelUsed: string }> {
   const settings = await getUserSettings(userId);
-  const provider = settings.aiProvider || 'gemini';
+  const primaryProvider = resolveFeatureProvider(settings, 'vision');
   const promptBase =
     settings.imageAnalysisPrompt ||
     'Descreva a imagem de forma objetiva em português para ajudar no atendimento de WhatsApp. Extraia textos legíveis, valores, datas, códigos, comprovantes ou detalhes do produto/erro mostrados.';
@@ -1255,7 +1398,10 @@ export async function analyzeImageWithAi(
     ? `${promptBase}\n\nLegenda enviada pelo cliente junto com a imagem: "${caption}"`
     : promptBase;
 
-  if (provider === 'ollama') {
+  const runOllamaVision = async (): Promise<{
+    description: string;
+    modelUsed: string;
+  }> => {
     const baseUrl = (settings.ollamaBaseUrl || config.ollamaBaseUrl).replace(
       /\/+$/,
       ''
@@ -1264,6 +1410,7 @@ export async function analyzeImageWithAi(
     const response = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(45000),
       body: JSON.stringify({
         model,
         stream: false,
@@ -1300,141 +1447,178 @@ export async function analyzeImageWithAi(
       data.eval_count ?? Math.ceil(description.length / 4)
     );
     return { description, modelUsed: model };
-  }
-
-  const apiKey = settings.geminiApiKey;
-  if (!apiKey) {
-    throw new Error(
-      'GEMINI_API_KEY não configurada na sua conta para leitura de imagens.'
-    );
-  }
-
-  const primaryModel =
-    settings.geminiVisionModel?.trim() ||
-    settings.geminiModel ||
-    config.geminiModel;
-
-  const tryVisionModel = async (modelName: string) => {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      modelName
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: fullPrompt },
-              {
-                inlineData: {
-                  mimeType: mimeType || 'image/jpeg',
-                  data: base64Data,
-                },
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.3,
-          maxOutputTokens: 500,
-        },
-      }),
-    });
-
-    if (!response.ok) {
-      const errText = await response.text();
-      return { ok: false as const, status: response.status, errText };
-    }
-    const data = (await response.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      usageMetadata?: {
-        promptTokenCount?: number;
-        candidatesTokenCount?: number;
-        totalTokenCount?: number;
-      };
-    };
-    const text = data.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text || '')
-      .join('')
-      .trim();
-    if (!text) {
-      return {
-        ok: false as const,
-        status: 500,
-        errText: 'Gemini retornou resposta vazia para a imagem.',
-      };
-    }
-    return {
-      ok: true as const,
-      text,
-      inputTokens: data.usageMetadata?.promptTokenCount ?? 350,
-      outputTokens:
-        data.usageMetadata?.candidatesTokenCount ?? Math.ceil(text.length / 4),
-      totalTokens: data.usageMetadata?.totalTokenCount,
-    };
   };
 
-  let lastStatus = 0;
-  let lastError = '';
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const res = await tryVisionModel(primaryModel);
-    if (res.ok) {
-      await recordAiUsage(
-        userId,
-        'gemini',
-        primaryModel,
-        'vision',
-        res.inputTokens,
-        res.outputTokens,
-        res.totalTokens
+  const runGeminiVision = async (): Promise<{
+    description: string;
+    modelUsed: string;
+  }> => {
+    const apiKey = settings.geminiApiKey;
+    if (!apiKey) {
+      throw new Error(
+        'GEMINI_API_KEY não configurada na sua conta para leitura de imagens.'
       );
-      return { description: res.text, modelUsed: primaryModel };
     }
-    lastStatus = res.status;
-    lastError = res.errText;
-    if (res.status === 503 || res.status === 429) {
-      await sleepMs(1500 * attempt);
-    } else {
-      break;
-    }
-  }
 
-  // Fallback automático para modelos Flash/Lite da conta
-  if (lastStatus === 503 || lastStatus === 429 || lastStatus === 404) {
-    const available = await listAvailableGeminiModels(userId);
-    const fallbacks = available
-      .filter(
-        (m) =>
-          m !== primaryModel &&
-          (m.includes('lite') || m.includes('flash')) &&
-          !m.includes('tts') &&
-          !m.includes('image') &&
-          !m.includes('audio')
-      )
-      .slice(0, 3);
+    const primaryModel =
+      settings.geminiVisionModel?.trim() ||
+      settings.geminiModel ||
+      config.geminiModel;
 
-    for (const fb of fallbacks) {
-      const res = await tryVisionModel(fb);
+    const tryVisionModel = async (modelName: string) => {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        modelName
+      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: fullPrompt },
+                {
+                  inlineData: {
+                    mimeType: mimeType || 'image/jpeg',
+                    data: base64Data,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.3,
+            maxOutputTokens: 500,
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        const errText = await response.text();
+        return { ok: false as const, status: response.status, errText };
+      }
+      const data = (await response.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        usageMetadata?: {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          totalTokenCount?: number;
+        };
+      };
+      const text = data.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text || '')
+        .join('')
+        .trim();
+      if (!text) {
+        return {
+          ok: false as const,
+          status: 500,
+          errText: 'Gemini retornou resposta vazia para a imagem.',
+        };
+      }
+      return {
+        ok: true as const,
+        text,
+        inputTokens: data.usageMetadata?.promptTokenCount ?? 350,
+        outputTokens:
+          data.usageMetadata?.candidatesTokenCount ??
+          Math.ceil(text.length / 4),
+        totalTokens: data.usageMetadata?.totalTokenCount,
+      };
+    };
+
+    let lastStatus = 0;
+    let lastError = '';
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const res = await tryVisionModel(primaryModel);
       if (res.ok) {
         await recordAiUsage(
           userId,
           'gemini',
-          fb,
+          primaryModel,
           'vision',
           res.inputTokens,
           res.outputTokens,
           res.totalTokens
         );
-        return { description: res.text, modelUsed: fb };
+        return { description: res.text, modelUsed: primaryModel };
+      }
+      lastStatus = res.status;
+      lastError = res.errText;
+      if (res.status === 503 || res.status === 429) {
+        await sleepMs(1500 * attempt);
+      } else {
+        break;
       }
     }
-  }
 
-  throw new Error(
-    `Erro Gemini Vision (${lastStatus}): ${lastError.slice(0, 300)}`
-  );
+    // Fallback automático para modelos Flash/Lite da conta
+    if (lastStatus === 503 || lastStatus === 429 || lastStatus === 404) {
+      const available = await listAvailableGeminiModels(userId);
+      const fallbacks = available
+        .filter(
+          (m) =>
+            m !== primaryModel &&
+            (m.includes('lite') || m.includes('flash')) &&
+            !m.includes('tts') &&
+            !m.includes('image') &&
+            !m.includes('audio')
+        )
+        .slice(0, 3);
+
+      for (const fb of fallbacks) {
+        const res = await tryVisionModel(fb);
+        if (res.ok) {
+          await recordAiUsage(
+            userId,
+            'gemini',
+            fb,
+            'vision',
+            res.inputTokens,
+            res.outputTokens,
+            res.totalTokens
+          );
+          return { description: res.text, modelUsed: fb };
+        }
+      }
+    }
+
+    throw new Error(
+      `Erro Gemini Vision (${lastStatus}): ${lastError.slice(0, 300)}`
+    );
+  };
+
+  try {
+    return primaryProvider === 'ollama'
+      ? await runOllamaVision()
+      : await runGeminiVision();
+  } catch (primaryErr) {
+    if (!settings.aiAutoFallback) {
+      throw primaryErr;
+    }
+    const secondary: 'gemini' | 'ollama' =
+      primaryProvider === 'ollama' ? 'gemini' : 'ollama';
+    if (!isProviderConfiguredForFallback(settings, secondary)) {
+      throw primaryErr;
+    }
+
+    const primaryMsg =
+      primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    await logActivity(
+      userId,
+      'AI',
+      `Fallback automático (Leitura de Imagens): ${primaryProvider.toUpperCase()} falhou (${primaryMsg.slice(
+        0,
+        140
+      )}). Alternando para ${secondary.toUpperCase()}...`,
+      'WARN'
+    );
+
+    return secondary === 'ollama'
+      ? await runOllamaVision()
+      : await runGeminiVision();
+  }
 }
 
 /**
@@ -1696,9 +1880,12 @@ export async function extractTrainingFromTranscript(
     .filter(Boolean)
     .join('\n');
 
-  const raw = await invokeProvider(userId, systemPrompt, [
-    { role: 'user', content: userPrompt },
-  ]);
+  const raw = await invokeProvider(
+    userId,
+    systemPrompt,
+    [{ role: 'user', content: userPrompt }],
+    'training'
+  );
 
   // Remove eventuais blocos ```json ... ``` que o modelo incluir
   const cleaned = raw

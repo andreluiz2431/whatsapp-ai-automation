@@ -49,6 +49,12 @@ settingsRouter.put('/', async (req, res) => {
       geminiModel,
       ollamaBaseUrl,
       ollamaModel,
+      aiAutoFallback,
+      aiProviderChat,
+      aiProviderCampaign,
+      aiProviderTraining,
+      aiProviderSummary,
+      aiProviderVision,
       globalAutomationPaused,
       autoPauseOnManualSend,
       autoSummarizeConversations,
@@ -107,6 +113,12 @@ settingsRouter.put('/', async (req, res) => {
       }
     }
 
+    const sanitizeRouteChoice = (val: unknown): string => {
+      const normalized = String(val ?? 'DEFAULT').trim().toLowerCase();
+      if (normalized === 'gemini' || normalized === 'ollama') return normalized;
+      return 'DEFAULT';
+    };
+
     const isAdmin = isUserAdmin(req.user!);
     const allowVision = isAdmin || req.user!.permissions.vision;
     const allowAudio = isAdmin || req.user!.permissions.audio;
@@ -127,6 +139,24 @@ settingsRouter.put('/', async (req, res) => {
           : {}),
         ...(ollamaModel !== undefined
           ? { ollamaModel: String(ollamaModel).trim() }
+          : {}),
+        ...(aiAutoFallback !== undefined
+          ? { aiAutoFallback: Boolean(aiAutoFallback) }
+          : {}),
+        ...(aiProviderChat !== undefined
+          ? { aiProviderChat: sanitizeRouteChoice(aiProviderChat) }
+          : {}),
+        ...(aiProviderCampaign !== undefined
+          ? { aiProviderCampaign: sanitizeRouteChoice(aiProviderCampaign) }
+          : {}),
+        ...(aiProviderTraining !== undefined
+          ? { aiProviderTraining: sanitizeRouteChoice(aiProviderTraining) }
+          : {}),
+        ...(aiProviderSummary !== undefined
+          ? { aiProviderSummary: sanitizeRouteChoice(aiProviderSummary) }
+          : {}),
+        ...(aiProviderVision !== undefined
+          ? { aiProviderVision: sanitizeRouteChoice(aiProviderVision) }
           : {}),
         ...(globalAutomationPaused !== undefined
           ? { globalAutomationPaused: Boolean(globalAutomationPaused) }
