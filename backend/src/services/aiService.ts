@@ -2957,3 +2957,215 @@ export async function categorizeTrainingExamplesWithAi(
     ),
   };
 }
+
+export interface SuggestedTrainingExampleItem {
+  customerMessage: string;
+  idealResponse: string;
+  feedbackNote: string;
+  category: string;
+  keywords: string;
+  reason: string;
+}
+
+export interface TrainingSuggestionsResult {
+  suggestions: SuggestedTrainingExampleItem[];
+  coverageSummary: string;
+  basedOnCount: number;
+}
+
+/**
+ * Analisa os exemplos de treinamento já criados pelo usuário (e a base de conhecimento da regra alvo)
+ * para recomendar novos exemplos complementares prontos para inserir, cobrindo lacunas,
+ * variações de perguntas frequentes e acompanhamentos naturais do atendimento.
+ */
+export async function suggestTrainingExamplesFromExisting(
+  userId: string,
+  options: {
+    ruleId?: string | null;
+    focusTopic?: string;
+    count?: number;
+  } = {}
+): Promise<TrainingSuggestionsResult> {
+  const safeCount = Math.max(2, Math.min(10, Math.round(options.count || 6)));
+  const focusTopic = String(options.focusTopic || '').trim().slice(0, 200);
+  const targetRuleId = options.ruleId ? String(options.ruleId).trim() : null;
+
+  const [allExamples, targetRule] = await Promise.all([
+    prisma.aiTrainingExample.findMany({
+      where: { userId, isActive: true },
+      orderBy: { updatedAt: 'desc' },
+      select: {
+        id: true,
+        ruleId: true,
+        customerMessage: true,
+        idealResponse: true,
+        feedbackNote: true,
+        category: true,
+        keywords: true,
+      },
+    }),
+    targetRuleId
+      ? prisma.aiRule.findFirst({ where: { id: targetRuleId, userId } })
+      : prisma.aiRule.findFirst({
+          where: { userId, scope: 'GLOBAL', isActive: true },
+        }),
+  ]);
+
+  // Prioriza exemplos da regra alvo + globais, mantendo até 40 exemplos no contexto
+  const prioritized = targetRuleId
+    ? [
+        ...allExamples.filter((e) => e.ruleId === targetRuleId),
+        ...allExamples.filter((e) => !e.ruleId),
+        ...allExamples.filter((e) => e.ruleId && e.ruleId !== targetRuleId),
+      ]
+    : allExamples;
+
+  const sampleExamples = prioritized.slice(0, 40);
+  const existingCategories = Array.from(
+    new Set(
+      allExamples
+        .map((e) => (e.category || '').trim())
+        .filter(Boolean)
+    )
+  );
+
+  if (sampleExamples.length === 0 && !targetRule?.knowledgeBase?.trim()) {
+    throw new Error(
+      'Cadastre ao menos 1 exemplo de treinamento (ou preencha a Base de Conhecimento da regra) para a IA gerar recomendações alinhadas ao seu negócio.'
+    );
+  }
+
+  const examplesSummary = sampleExamples
+    .map((ex, i) => {
+      const cat = ex.category ? `[${ex.category}] ` : '';
+      const obs = ex.feedbackNote ? ` | Obs: ${ex.feedbackNote.slice(0, 90)}` : '';
+      return `${i + 1}. ${cat}Cliente: "${ex.customerMessage.slice(0, 170)}" -> Resposta ideal: "${ex.idealResponse.slice(0, 220)}"${obs}`;
+    })
+    .join('\n');
+
+  const ruleContext = targetRule
+    ? [
+        `Regra/Persona alvo: "${targetRule.name}" (${targetRule.scope})`,
+        targetRule.objective ? `Objetivo: ${targetRule.objective.slice(0, 400)}` : '',
+        targetRule.knowledgeBase
+          ? `Base de Conhecimento:\n${targetRule.knowledgeBase.slice(0, 2000)}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
+
+  const systemPrompt = [
+    'Você é um especialista sênior em treinamento de assistentes de atendimento no WhatsApp.',
+    'Sua tarefa é analisar os exemplos de treinamento JÁ CRIADOS pelo usuário e recomendar NOVOS exemplos complementares de altíssimo valor para inserir na base de treino.',
+    '',
+    'REGRAS OBRIGATÓRIAS:',
+    `- Gere exatamente ${safeCount} sugestões NOVAS e ÚTEIS que complementem os exemplos existentes (lacunas de atendimento, dúvidas de acompanhamento, variações comuns de erro/pedido, objeções frequentes ou cenários próximos dos mesmos softwares/produtos/serviços já atendidos).`,
+    '- NUNCA repita nem apenas parafraseie exemplos que já existem na lista enviada.',
+    '- Mantenha 100% de fidelidade ao tom de voz, vocabulário, estilo de WhatsApp, softwares e procedimentos mostrados nos exemplos existentes e na Base de Conhecimento.',
+    '- NUNCA invente preços, links, senhas, telefones ou prazos que não estejam nos exemplos ou na Base de Conhecimento; quando precisar de um dado específico não informado, use um marcador claro como [inserir link/valor/prazo].',
+    '- Para cada sugestão, atribua:',
+    '  * "customerMessage": mensagem realista de cliente no WhatsApp em português do Brasil.',
+    '  * "idealResponse": resposta ideal clara, natural e pronta para WhatsApp.',
+    '  * "feedbackNote": orientação curta para a IA lembrar ao usar este exemplo.',
+    '  * "category": categoria específica por tipo de problema/software/assunto (2 a 4 palavras; proibido usar termos genéricos como "Geral", "Suporte" ou "Outros"). Reutilize uma categoria existente quando for exatamente o mesmo assunto.',
+    '  * "keywords": 4 a 6 palavras-chave em minúsculas separadas por vírgula.',
+    '  * "reason": motivo curto (3 a 8 palavras) explicando por que este exemplo complementa os já criados (ex.: "Dúvida frequente após o passo inicial", "Cenário complementar de erro de acesso").',
+    '- Responda ESTRITAMENTE em JSON válido (sem markdown ```json e sem texto fora do JSON) no formato:',
+    '{',
+    '  "coverageSummary": "Resumo curto (1 a 2 frases) do que os exemplos atuais já cobrem bem e quais lacunas estas sugestões preenchem.",',
+    '  "suggestions": [',
+    '    {',
+    '      "customerMessage": "...",',
+    '      "idealResponse": "...",',
+    '      "feedbackNote": "...",',
+    '      "category": "...",',
+    '      "keywords": "termo1, termo2, termo3, termo4",',
+    '      "reason": "..."',
+    '    }',
+    '  ]',
+    '}',
+  ].join('\n');
+
+  const userPrompt = [
+    ruleContext,
+    existingCategories.length > 0
+      ? `Categorias já usadas nesta conta: ${existingCategories.join(', ')}`
+      : '',
+    focusTopic
+      ? `FOCO SOLICITADO PELO USUÁRIO (priorize sugestões sobre este tema): "${focusTopic}"`
+      : 'Foco: analise todos os exemplos existentes e identifique as lacunas mais úteis para evoluir o atendimento.',
+    sampleExamples.length > 0
+      ? `\nExemplos já treinados (${sampleExamples.length} de ${allExamples.length} ativos):\n${examplesSummary}`
+      : '\nAinda não há exemplos treinados; gere sugestões iniciais com base na Base de Conhecimento acima.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const raw = await invokeProvider(
+    userId,
+    systemPrompt,
+    [{ role: 'user', content: userPrompt }],
+    'training',
+    0.55
+  );
+
+  const cleaned = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+
+  const jsonStart = cleaned.indexOf('{');
+  const jsonEnd = cleaned.lastIndexOf('}');
+  const jsonSlice =
+    jsonStart !== -1 && jsonEnd !== -1
+      ? cleaned.slice(jsonStart, jsonEnd + 1)
+      : cleaned;
+
+  let parsed: {
+    coverageSummary?: string;
+    suggestions?: Array<Partial<SuggestedTrainingExampleItem>>;
+  };
+  try {
+    parsed = JSON.parse(jsonSlice);
+  } catch {
+    throw new Error(
+      'A IA retornou uma resposta fora do formato esperado ao gerar sugestões. Tente novamente.'
+    );
+  }
+
+  const suggestions: SuggestedTrainingExampleItem[] = Array.isArray(
+    parsed.suggestions
+  )
+    ? parsed.suggestions
+        .filter((s) => s?.customerMessage && s?.idealResponse)
+        .slice(0, safeCount)
+        .map((s) => ({
+          customerMessage: String(s.customerMessage || '').trim(),
+          idealResponse: String(s.idealResponse || '').trim(),
+          feedbackNote: String(s.feedbackNote || '').trim(),
+          category: String(s.category || '').trim().slice(0, 50),
+          keywords: String(s.keywords || '').trim().slice(0, 160),
+          reason:
+            String(s.reason || '').trim().slice(0, 120) ||
+            'Complementa seus exemplos treinados',
+        }))
+    : [];
+
+  await logActivity(
+    userId,
+    'AI',
+    `Sugestão de exemplos gerada com base em ${allExamples.length} exemplo(s) existente(s): ${suggestions.length} recomendação(ões).`,
+    'SUCCESS'
+  );
+
+  return {
+    suggestions,
+    coverageSummary:
+      String(parsed.coverageSummary || '').trim() ||
+      `Sugestões geradas com base nos seus ${allExamples.length} exemplo(s) já cadastrados.`,
+    basedOnCount: allExamples.length,
+  };
+}

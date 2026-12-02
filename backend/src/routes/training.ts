@@ -8,6 +8,7 @@ import {
   extractTrainingFromConversation,
   extractTrainingFromTranscript,
   simulateTrainingChat,
+  suggestTrainingExamplesFromExisting,
 } from '../services/aiService';
 import { parseWhatsAppExport } from '../services/chatImportParser';
 
@@ -985,6 +986,35 @@ trainingRouter.post('/apply-knowledge', async (req, res) => {
         err instanceof Error
           ? err.message
           : 'Erro ao incorporar conhecimento na regra.',
+    });
+  }
+});
+
+trainingRouter.post('/suggest-examples', async (req, res) => {
+  try {
+    const userId = req.user!.id;
+    const {
+      ruleId = null,
+      focusTopic = '',
+      count = 6,
+    } = req.body as {
+      ruleId?: string | null;
+      focusTopic?: string;
+      count?: number;
+    };
+
+    const result = await suggestTrainingExamplesFromExisting(userId, {
+      ruleId: ruleId ? String(ruleId) : null,
+      focusTopic: String(focusTopic || ''),
+      count: Number(count) || 6,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao gerar sugestões de exemplos com IA.',
     });
   }
 });

@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   GraduationCap,
   History,
+  Lightbulb,
   Loader2,
   MessageSquare,
   Plus,
@@ -26,7 +27,12 @@ import {
 } from 'lucide-react';
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
-import { AiTrainingExample, TrainingExtractionResult } from '../types';
+import {
+  AiTrainingExample,
+  SuggestedTrainingExampleItem,
+  TrainingExtractionResult,
+  TrainingSuggestionsResult,
+} from '../types';
 
 interface RuleSummary {
   id: string;
@@ -52,7 +58,14 @@ interface SimMessage {
   savedAsExample?: boolean;
 }
 
-type TrainingTab = 'simulator' | 'history' | 'examples';
+type TrainingTab = 'simulator' | 'history' | 'examples' | 'suggestions';
+
+interface EditableSuggestionCard extends SuggestedTrainingExampleItem {
+  localId: string;
+  ruleId: string;
+  inserted: boolean;
+  editing: boolean;
+}
 
 export function TrainingPage() {
   const [tab, setTab] = useState<TrainingTab>('simulator');
@@ -135,6 +148,22 @@ export function TrainingPage() {
     ok: boolean;
     message: string;
   } | null>(null);
+
+  // Aba: Sugestão de Exemplos baseada nos exemplos já criados
+  const [aiSuggestions, setAiSuggestions] = useState<EditableSuggestionCard[]>(
+    []
+  );
+  const [coverageSummary, setCoverageSummary] = useState<string>('');
+  const [suggestionsBasedOnCount, setSuggestionsBasedOnCount] =
+    useState<number>(0);
+  const [suggestionFocus, setSuggestionFocus] = useState<string>('');
+  const [suggestionCount, setSuggestionCount] = useState<number>(6);
+  const [generatingSuggestions, setGeneratingSuggestions] = useState(false);
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
+  const [insertingSuggestionId, setInsertingSuggestionId] = useState<
+    string | null
+  >(null);
+  const [insertingAllSuggestions, setInsertingAllSuggestions] = useState(false);
 
   const loadOverview = async () => {
     try {
@@ -738,6 +767,127 @@ export function TrainingPage() {
   );
 
   const activeCount = examples.filter((e) => e.isActive).length;
+  const pendingSuggestionsCount = aiSuggestions.filter((s) => !s.inserted).length;
+
+  const handleGenerateSuggestions = async (overrideFocus?: string) => {
+    setGeneratingSuggestions(true);
+    setSuggestionsError(null);
+    const focusToUse =
+      overrideFocus !== undefined ? overrideFocus : suggestionFocus;
+    try {
+      const res = await api.post<TrainingSuggestionsResult>(
+        '/training/suggest-examples',
+        {
+          ruleId: selectedRuleId || null,
+          focusTopic: focusToUse.trim(),
+          count: suggestionCount,
+        }
+      );
+      setCoverageSummary(res.coverageSummary || '');
+      setSuggestionsBasedOnCount(res.basedOnCount || 0);
+      setAiSuggestions(
+        (res.suggestions || []).map((item, idx) => ({
+          ...item,
+          localId: `sug-${Date.now()}-${idx}`,
+          ruleId: selectedRuleId || '',
+          inserted: false,
+          editing: false,
+        }))
+      );
+    } catch (err) {
+      setSuggestionsError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao gerar sugestões de exemplos.'
+      );
+    } finally {
+      setGeneratingSuggestions(false);
+    }
+  };
+
+  const handleUpdateSuggestionField = (
+    localId: string,
+    patch: Partial<EditableSuggestionCard>
+  ) => {
+    setAiSuggestions((prev) =>
+      prev.map((item) =>
+        item.localId === localId ? { ...item, ...patch } : item
+      )
+    );
+  };
+
+  const handleDismissSuggestion = (localId: string) => {
+    setAiSuggestions((prev) => prev.filter((item) => item.localId !== localId));
+  };
+
+  const handleInsertSuggestion = async (item: EditableSuggestionCard) => {
+    if (
+      item.inserted ||
+      !item.customerMessage.trim() ||
+      !item.idealResponse.trim()
+    ) {
+      return;
+    }
+    setInsertingSuggestionId(item.localId);
+    try {
+      await api.post('/training/examples', {
+        ruleId: item.ruleId || null,
+        customerMessage: item.customerMessage.trim(),
+        idealResponse: item.idealResponse.trim(),
+        feedbackNote: item.feedbackNote.trim() || null,
+        category: item.category.trim() || null,
+        keywords: item.keywords.trim() || null,
+        source: 'AI_SUGGESTION',
+      });
+      setAiSuggestions((prev) =>
+        prev.map((s) =>
+          s.localId === item.localId
+            ? { ...s, inserted: true, editing: false }
+            : s
+        )
+      );
+      await loadOverview();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Erro ao inserir exemplo.');
+    } finally {
+      setInsertingSuggestionId(null);
+    }
+  };
+
+  const handleInsertAllPendingSuggestions = async () => {
+    const pending = aiSuggestions.filter(
+      (s) => !s.inserted && s.customerMessage.trim() && s.idealResponse.trim()
+    );
+    if (pending.length === 0 || insertingAllSuggestions) return;
+    setInsertingAllSuggestions(true);
+    try {
+      for (const item of pending) {
+        await api.post('/training/examples', {
+          ruleId: item.ruleId || null,
+          customerMessage: item.customerMessage.trim(),
+          idealResponse: item.idealResponse.trim(),
+          feedbackNote: item.feedbackNote.trim() || null,
+          category: item.category.trim() || null,
+          keywords: item.keywords.trim() || null,
+          source: 'AI_SUGGESTION',
+        });
+        setAiSuggestions((prev) =>
+          prev.map((s) =>
+            s.localId === item.localId
+              ? { ...s, inserted: true, editing: false }
+              : s
+          )
+        );
+      }
+      await loadOverview();
+    } catch (err) {
+      alert(
+        err instanceof Error ? err.message : 'Erro ao inserir sugestões.'
+      );
+    } finally {
+      setInsertingAllSuggestions(false);
+    }
+  };
   const uncategorizedCount = examples.filter(
     (e) => !e.category || !e.category.trim()
   ).length;
@@ -835,6 +985,14 @@ export function TrainingPage() {
             id: 'examples',
             label: `Exemplos Treinados (${activeCount} ativo${activeCount === 1 ? '' : 's'})`,
             icon: BookCheck,
+          },
+          {
+            id: 'suggestions',
+            label:
+              pendingSuggestionsCount > 0
+                ? `Sugestão de Exemplos (${pendingSuggestionsCount})`
+                : 'Sugestão de Exemplos',
+            icon: Lightbulb,
           },
         ].map((t) => {
           const Icon = t.icon;
@@ -2054,6 +2212,421 @@ export function TrainingPage() {
                     </>
                   )}
                 </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ABA 4: SUGESTÃO DE EXEMPLOS COM IA (BASEADA NOS EXEMPLOS JÁ CRIADOS) */}
+      {tab === 'suggestions' && (
+        <div className="space-y-5">
+          {/* Painel de controle / geração */}
+          <div className="rounded-2xl border border-amber-500/25 bg-slate-900/75 p-4 sm:p-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <h3 className="flex items-center gap-2 text-base font-bold text-white">
+                  <Lightbulb className="h-5 w-5 shrink-0 text-amber-400" />
+                  Sugestão Inteligente de Novos Exemplos
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                  A IA analisa os seus{' '}
+                  <strong className="text-slate-200">
+                    {activeCount} exemplo(s) já treinados
+                  </strong>{' '}
+                  (e a Base de Conhecimento da regra selecionada acima) para recomendar novas perguntas e respostas que complementam lacunas do seu atendimento — prontas para editar e inserir com 1 clique.
+                </p>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <select
+                  value={suggestionCount}
+                  onChange={(e) => setSuggestionCount(Number(e.target.value))}
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+                  title="Quantidade de sugestões por rodada"
+                >
+                  <option value={4}>4 sugestões</option>
+                  <option value={6}>6 sugestões</option>
+                  <option value={8}>8 sugestões</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={generatingSuggestions}
+                  onClick={() => void handleGenerateSuggestions()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-300 disabled:opacity-50"
+                >
+                  {generatingSuggestions ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Analisando seus exemplos...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" />
+                      {aiSuggestions.length > 0
+                        ? 'Gerar Novas Sugestões'
+                        : 'Gerar Sugestões com IA'}
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Foco opcional + atalhos das categorias existentes */}
+            <div className="mt-4 space-y-2.5 border-t border-slate-800/80 pt-3.5">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <input
+                  value={suggestionFocus}
+                  onChange={(e) => setSuggestionFocus(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !generatingSuggestions) {
+                      e.preventDefault();
+                      void handleGenerateSuggestions();
+                    }
+                  }}
+                  placeholder="Foco opcional (ex.: erros de acesso, objeções de preço, dúvidas pós-venda — deixe vazio para lacunas gerais)"
+                  className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+                {suggestionFocus.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setSuggestionFocus('')}
+                    className="self-start rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white sm:self-auto"
+                  >
+                    Limpar foco
+                  </button>
+                )}
+              </div>
+
+              {sortedCategories.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-500">
+                    Focar em assunto já treinado:
+                  </span>
+                  {sortedCategories.slice(0, 10).map(([cat, count]) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      disabled={generatingSuggestions}
+                      onClick={() => {
+                        setSuggestionFocus(cat);
+                        void handleGenerateSuggestions(cat);
+                      }}
+                      className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
+                        suggestionFocus === cat
+                          ? 'border-amber-400/50 bg-amber-400/20 text-amber-200'
+                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-amber-400/40 hover:text-amber-200'
+                      }`}
+                    >
+                      {cat} ({count})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {suggestionsError && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <span>{suggestionsError}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Resumo da cobertura detectada pela IA + ação em lote */}
+          {aiSuggestions.length > 0 && (
+            <div className="flex flex-col gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <p className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                  Diagnóstico baseado nos seus {suggestionsBasedOnCount}{' '}
+                  exemplo(s) ativos
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-200">
+                  {coverageSummary}
+                </p>
+              </div>
+              {pendingSuggestionsCount > 0 && (
+                <button
+                  type="button"
+                  disabled={insertingAllSuggestions}
+                  onClick={() => void handleInsertAllPendingSuggestions()}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  {insertingAllSuggestions ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Inserindo...
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-3.5 w-3.5" />
+                      Inserir Todas ({pendingSuggestionsCount})
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Lista de Cards de Sugestões */}
+          {aiSuggestions.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 px-6 py-12 text-center">
+              <Lightbulb className="mx-auto mb-3 h-10 w-10 text-amber-400/70" />
+              <p className="text-sm font-semibold text-white">
+                Pronto para descobrir novos exemplos de treino
+              </p>
+              <p className="mx-auto mt-1 max-w-lg text-xs leading-relaxed text-slate-400">
+                Clique em <strong>Gerar Sugestões com IA</strong> acima (ou escolha uma das suas categorias já treinadas) para a IA analisar seus exemplos atuais e sugerir novas situações prontas para inserir.
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {aiSuggestions.map((item) => {
+                const isInserting = insertingSuggestionId === item.localId;
+                return (
+                  <div
+                    key={item.localId}
+                    className={`flex flex-col justify-between rounded-2xl border p-4 transition ${
+                      item.inserted
+                        ? 'border-emerald-500/40 bg-emerald-500/5'
+                        : 'border-slate-800 bg-slate-900/75'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {item.category && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
+                              <TagIcon className="h-2.5 w-2.5" />
+                              {item.category}
+                            </span>
+                          )}
+                          <span className="rounded-md bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                            {item.reason}
+                          </span>
+                        </div>
+
+                        {!item.inserted && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateSuggestionField(item.localId, {
+                                  editing: !item.editing,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              {item.editing ? 'Prévia' : 'Editar'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDismissSuggestion(item.localId)
+                              }
+                              title="Descartar sugestão"
+                              className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-400"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {item.editing && !item.inserted ? (
+                        <div className="mt-3 space-y-2.5 text-xs">
+                          <div>
+                            <label className="mb-1 block text-[11px] font-semibold text-slate-400">
+                              Mensagem do Cliente
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={item.customerMessage}
+                              onChange={(e) =>
+                                handleUpdateSuggestionField(item.localId, {
+                                  customerMessage: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-semibold text-emerald-300">
+                              Resposta Ideal da IA
+                            </label>
+                            <textarea
+                              rows={3}
+                              value={item.idealResponse}
+                              onChange={(e) =>
+                                handleUpdateSuggestionField(item.localId, {
+                                  idealResponse: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-xl border border-emerald-500/35 bg-slate-950 p-2.5 text-xs text-white"
+                            />
+                          </div>
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                                Categoria
+                              </label>
+                              <input
+                                value={item.category}
+                                onChange={(e) =>
+                                  handleUpdateSuggestionField(item.localId, {
+                                    category: e.target.value,
+                                  })
+                                }
+                                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                                Regra / Persona
+                              </label>
+                              <select
+                                value={item.ruleId}
+                                onChange={(e) =>
+                                  handleUpdateSuggestionField(item.localId, {
+                                    ruleId: e.target.value,
+                                  })
+                                }
+                                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                              >
+                                <option value="">Global (todas)</option>
+                                {rules.map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    [{r.scope}] {r.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                              Observação / Regra extra
+                            </label>
+                            <input
+                              value={item.feedbackNote}
+                              onChange={(e) =>
+                                handleUpdateSuggestionField(item.localId, {
+                                  feedbackNote: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                              Palavras-chave (separadas por vírgula)
+                            </label>
+                            <input
+                              value={item.keywords}
+                              onChange={(e) =>
+                                handleUpdateSuggestionField(item.localId, {
+                                  keywords: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-3 space-y-2 text-xs">
+                          <div className="rounded-xl bg-slate-950/75 p-2.5">
+                            <span className="font-semibold text-slate-400">
+                              Cliente:{' '}
+                            </span>
+                            <span className="whitespace-pre-wrap break-words text-slate-200">
+                              {item.customerMessage}
+                            </span>
+                          </div>
+                          <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-2.5">
+                            <span className="font-semibold text-emerald-300">
+                              Resposta Ideal:{' '}
+                            </span>
+                            <span className="whitespace-pre-wrap break-words text-white">
+                              {item.idealResponse}
+                            </span>
+                          </div>
+                          {item.feedbackNote && (
+                            <p className="text-[11px] text-slate-400">
+                              Obs: {item.feedbackNote}
+                            </p>
+                          )}
+                          {item.keywords && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {item.keywords
+                                .split(',')
+                                .map((k) => k.trim())
+                                .filter(Boolean)
+                                .slice(0, 6)
+                                .map((kw) => (
+                                  <span
+                                    key={kw}
+                                    className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-400"
+                                  >
+                                    #{kw}
+                                  </span>
+                                ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
+                      <select
+                        disabled={item.inserted}
+                        value={item.ruleId}
+                        onChange={(e) =>
+                          handleUpdateSuggestionField(item.localId, {
+                            ruleId: e.target.value,
+                          })
+                        }
+                        className="max-w-[200px] truncate rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-300 disabled:opacity-50"
+                        title="Regra / Persona destino"
+                      >
+                        <option value="">Destino: Global</option>
+                        {rules.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            Destino: {r.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={item.inserted || isInserting}
+                        onClick={() => void handleInsertSuggestion(item)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                          item.inserted
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-50'
+                        }`}
+                      >
+                        {item.inserted ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" />
+                            Inserido nos Exemplos
+                          </>
+                        ) : isInserting ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Inserindo...
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="h-3.5 w-3.5" />
+                            Inserir Exemplo
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
             </div>

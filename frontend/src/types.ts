@@ -292,6 +292,21 @@ export interface TrainingExtractionResult {
   promptTips: string;
 }
 
+export interface SuggestedTrainingExampleItem {
+  customerMessage: string;
+  idealResponse: string;
+  feedbackNote: string;
+  category: string;
+  keywords: string;
+  reason: string;
+}
+
+export interface TrainingSuggestionsResult {
+  suggestions: SuggestedTrainingExampleItem[];
+  coverageSummary: string;
+  basedOnCount: number;
+}
+
 export interface CampaignItem {
   id: string;
   name: string;
