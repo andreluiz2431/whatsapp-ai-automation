@@ -208,8 +208,14 @@ export default function App() {
     );
   }
 
+  const isFullHeightTab = activeTab === 'conversations';
+
   return (
-    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100 lg:h-screen lg:flex-row lg:overflow-hidden">
+    <div
+      className={`flex flex-col bg-slate-950 text-slate-100 lg:h-screen lg:flex-row lg:overflow-hidden ${
+        isFullHeightTab ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      }`}
+    >
       <Sidebar
         user={user}
         activeTab={activeTab}
@@ -222,7 +228,13 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      <main className="flex-1 overflow-y-auto p-4 lg:p-6">
+      <main
+        className={`flex-1 ${
+          isFullHeightTab
+            ? 'flex min-h-0 flex-col overflow-hidden p-2 sm:p-4 lg:p-6'
+            : 'overflow-y-auto p-3 sm:p-4 lg:p-6'
+        }`}
+      >
         {activeTab === 'dashboard' && (
           <DashboardPage
             waState={waState}

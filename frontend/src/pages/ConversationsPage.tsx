@@ -1,9 +1,12 @@
 import {
   AlertTriangle,
+  ArrowLeft,
   BellRing,
   Bot,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Eye,
   FileText,
@@ -85,6 +88,8 @@ export function ConversationsPage({
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedBulkIds, setSelectedBulkIds] = useState<string[]>([]);
   const [applyingBulk, setApplyingBulk] = useState(false);
+  const [queueCollapsedMobile, setQueueCollapsedMobile] = useState(false);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const selectedConv =
@@ -153,7 +158,12 @@ export function ConversationsPage({
   }, [selectedId]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = messagesContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+    }
   }, [messages]);
 
   useEffect(() => {
@@ -534,22 +544,29 @@ export function ConversationsPage({
   });
 
   return (
-    <div className="mx-auto flex h-[calc(100vh-7rem)] max-w-7xl flex-col gap-3 lg:h-[calc(100vh-3rem)]">
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl flex-col gap-2 sm:gap-3">
       {/* Bloco Superior: Fila de Pendência de Respostas da IA em Tempo Real */}
-      <div className="shrink-0 rounded-2xl border border-slate-800 bg-slate-900/80 px-4 py-3">
+      <div
+        className={`shrink-0 rounded-2xl border border-slate-800 bg-slate-900/80 px-3 py-2 sm:px-4 sm:py-3 ${
+          selectedConv && replyQueue.length === 0 ? 'hidden lg:block' : ''
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
-              <Clock className="h-3.5 w-3.5 text-emerald-400" />
-              Fila de Pendência de Respostas (IA)
+              <Clock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span className="sm:hidden">Fila IA</span>
+              <span className="hidden sm:inline">
+                Fila de Pendência de Respostas (IA)
+              </span>
             </span>
             <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
-              Processando: {queuedOrProcessingCount}
+              Proc: {queuedOrProcessingCount}
             </span>
             <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
-              Respondendo: {respondingCount}
+              Resp: {respondingCount}
             </span>
-            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+            <span className="hidden rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 sm:inline-block">
               Respondidos: {respondedCount}
             </span>
             {failedCount > 0 && (
@@ -559,40 +576,60 @@ export function ConversationsPage({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {failedCount > 0 && (
               <button
                 type="button"
                 disabled={retryingAllFailed}
                 onClick={() => void handleRetryAllFailedQueue()}
-                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50 sm:px-2.5 sm:text-[11px]"
               >
                 <RotateCcw
                   className={`h-3 w-3 ${retryingAllFailed ? 'animate-spin' : ''}`}
                 />
                 {retryingAllFailed
                   ? 'Reprocessando...'
-                  : `Reprocessar falhas (${failedCount})`}
+                  : `Reprocessar (${failedCount})`}
               </button>
             )}
             {(respondedCount > 0 || failedCount > 0) && (
               <button
                 type="button"
                 onClick={handleClearCompletedQueue}
-                className="text-[11px] font-medium text-slate-400 transition hover:text-white"
+                className="text-[10px] font-medium text-slate-400 transition hover:text-white sm:text-[11px]"
               >
-                Limpar concluídos
+                Limpar
+              </button>
+            )}
+            {replyQueue.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setQueueCollapsedMobile((v) => !v)}
+                aria-label={
+                  queueCollapsedMobile ? 'Expandir fila IA' : 'Recolher fila IA'
+                }
+                className="inline-flex items-center gap-0.5 rounded-lg border border-slate-700 bg-slate-800/80 px-1.5 py-1 text-[10px] font-semibold text-slate-300 lg:hidden"
+              >
+                {queueCollapsedMobile ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                )}
               </button>
             )}
           </div>
         </div>
 
         {replyQueue.length === 0 ? (
-          <p className="mt-2 text-[11px] text-slate-500">
+          <p className="mt-1.5 hidden text-[11px] text-slate-500 sm:block">
             Nenhuma mensagem em processamento no momento. Quando um cliente enviar mensagem com a IA ativa, o status (Na fila → Processando → Respondendo → Respondido) aparecerá aqui ao vivo.
           </p>
         ) : (
-          <div className="mt-2.5 flex gap-2 overflow-x-auto pb-1">
+          <div
+            className={`mt-2 flex gap-2 overflow-x-auto pb-1 ${
+              queueCollapsedMobile ? 'hidden lg:flex' : ''
+            }`}
+          >
             {replyQueue.map((item) => {
               const badgeMeta =
                 item.status === 'RECEIVED_QUEUED'
@@ -723,9 +760,13 @@ export function ConversationsPage({
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70 lg:flex-row">
-      {/* Coluna Esquerda: Lista de Conversas */}
-      <div className="flex w-full flex-col border-b border-slate-800 lg:w-80 lg:shrink-0 lg:border-r lg:border-b-0">
-        <div className="space-y-3 border-b border-slate-800 p-4">
+      {/* Coluna Esquerda: Lista de Conversas (oculta no celular quando um chat está aberto) */}
+      <div
+        className={`${
+          selectedConv ? 'hidden lg:flex' : 'flex min-h-0 flex-1'
+        } w-full flex-col border-slate-800 lg:w-80 lg:flex-none lg:shrink-0 lg:border-r`}
+      >
+        <div className="shrink-0 space-y-2.5 border-b border-slate-800 p-3 sm:space-y-3 sm:p-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-bold text-white">Conversas</h2>
             <div className="flex items-center gap-1.5">
@@ -836,7 +877,7 @@ export function ConversationsPage({
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain divide-y divide-slate-800/60">
           {filtered.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
               Nenhuma conversa encontrada. Conecte o WhatsApp ou inicie um novo chat.
@@ -939,8 +980,12 @@ export function ConversationsPage({
         </div>
       </div>
 
-      {/* Coluna Direita: Janela do Chat */}
-      <div className="flex flex-1 flex-col bg-slate-950/40">
+      {/* Coluna Direita: Janela do Chat (tela inteira no celular quando selecionada) */}
+      <div
+        className={`${
+          selectedConv ? 'flex' : 'hidden lg:flex'
+        } min-h-0 min-w-0 flex-1 flex-col bg-slate-950/40`}
+      >
         {!selectedConv ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-slate-500">
             <Bot className="mb-3 h-12 w-12 text-slate-700" />
@@ -954,91 +999,109 @@ export function ConversationsPage({
         ) : (
           <>
             {/* Header da conversa */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/80 px-5 py-3.5">
-              <div>
-                <h3 className="text-sm font-bold text-white">
-                  {selectedConv.contact.name || selectedConv.contact.phone}
-                </h3>
-                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                  <span>+{selectedConv.contact.phone}</span>
-                  {selectedConv.resolvedRule && (
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-emerald-300">
-                      Regra ({selectedConv.resolvedRule.levelLabel}):{' '}
-                      {selectedConv.resolvedRule.name}
-                    </span>
-                  )}
-                  {selectedConv.campaignAiPrompt?.trim() && (
-                    <span
-                      title={selectedConv.campaignAiPrompt}
-                      className="inline-flex items-center gap-1 rounded bg-cyan-500/15 px-1.5 py-0.5 text-cyan-300"
-                    >
-                      Roteiro Campanha
-                      {selectedConv.campaignName
-                        ? `: ${selectedConv.campaignName}`
-                        : ''}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (
-                            !confirm(
-                              'Remover o roteiro de campanha desta conversa?'
-                            )
-                          )
-                            return;
-                          try {
-                            const updated = await api.patch<Conversation>(
-                              `/conversations/${selectedConv.id}/mode`,
-                              {
-                                mode: selectedConv.mode,
-                                clearCampaignPrompt: true,
-                              }
-                            );
-                            setConversations((prev) =>
-                              prev.map((c) =>
-                                c.id === updated.id ? updated : c
+            <div className="flex shrink-0 flex-col gap-2 border-b border-slate-800 bg-slate-900/80 px-3 py-2.5 sm:px-5 sm:py-3.5 lg:flex-row lg:items-center lg:justify-between lg:gap-3">
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(null);
+                      setShowTagsPanel(false);
+                      setShowSummary(false);
+                    }}
+                    aria-label="Voltar para lista de conversas"
+                    className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-200 transition hover:bg-slate-700 lg:hidden"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="truncate text-sm font-bold text-white">
+                      {selectedConv.contact.name || selectedConv.contact.phone}
+                    </h3>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400">
+                      <span className="shrink-0">
+                        +{selectedConv.contact.phone}
+                      </span>
+                      {selectedConv.resolvedRule && (
+                        <span className="max-w-full truncate rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-emerald-300 sm:text-[11px]">
+                          Regra ({selectedConv.resolvedRule.levelLabel}):{' '}
+                          {selectedConv.resolvedRule.name}
+                        </span>
+                      )}
+                      {selectedConv.campaignAiPrompt?.trim() && (
+                        <span
+                          title={selectedConv.campaignAiPrompt}
+                          className="inline-flex max-w-full items-center gap-1 rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-300 sm:text-[11px]"
+                        >
+                          <span className="truncate">
+                            Roteiro Campanha
+                            {selectedConv.campaignName
+                              ? `: ${selectedConv.campaignName}`
+                              : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (
+                                !confirm(
+                                  'Remover o roteiro de campanha desta conversa?'
+                                )
                               )
-                            );
-                          } catch (err) {
-                            alert(
-                              err instanceof Error
-                                ? err.message
-                                : 'Erro ao remover roteiro da campanha.'
-                            );
-                          }
-                        }}
-                        title="Remover roteiro de campanha desta conversa"
-                        className="ml-0.5 text-cyan-200 hover:text-rose-300"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  )}
-                </div>
+                                return;
+                              try {
+                                const updated = await api.patch<Conversation>(
+                                  `/conversations/${selectedConv.id}/mode`,
+                                  {
+                                    mode: selectedConv.mode,
+                                    clearCampaignPrompt: true,
+                                  }
+                                );
+                                setConversations((prev) =>
+                                  prev.map((c) =>
+                                    c.id === updated.id ? updated : c
+                                  )
+                                );
+                              } catch (err) {
+                                alert(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Erro ao remover roteiro da campanha.'
+                                );
+                              }
+                            }}
+                            title="Remover roteiro de campanha desta conversa"
+                            className="ml-0.5 shrink-0 text-cyan-200 hover:text-rose-300"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:gap-2 sm:overflow-visible sm:pb-0">
                 <button
                   onClick={() => setShowTagsPanel((v) => !v)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 sm:px-3 sm:text-xs"
                 >
                   <TagIcon className="h-3.5 w-3.5" />
-                  Tags / Fluxo
+                  <span>Tags / Fluxo</span>
                 </button>
 
                 <button
                   onClick={handleAiReplyNow}
                   disabled={aiReplying || waState.status === 'DISCONNECTED'}
                   title="Gera e envia imediatamente uma resposta da IA para a última mensagem deste chat"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-3 py-1.5 text-xs font-medium text-violet-300 hover:bg-violet-500/20 disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 text-[11px] font-medium text-violet-300 hover:bg-violet-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
                 >
                   <Bot className="h-3.5 w-3.5" />
-                  {aiReplying ? 'IA respondendo...' : 'Responder com IA'}
+                  {aiReplying ? 'Respondendo...' : 'Responder IA'}
                 </button>
 
                 <button
                   onClick={handleSummarize}
                   disabled={summarizing}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   {summarizing ? 'Resumindo...' : 'Resumo IA'}
@@ -1047,7 +1110,7 @@ export function ConversationsPage({
                 {/* Switch Automático vs Manual */}
                 <button
                   onClick={handleToggleMode}
-                  className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition sm:gap-2 sm:px-3.5 sm:text-xs ${
                     selectedConv.mode === 'AUTO'
                       ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                       : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
@@ -1056,12 +1119,18 @@ export function ConversationsPage({
                   {selectedConv.mode === 'AUTO' ? (
                     <>
                       <Bot className="h-3.5 w-3.5" />
-                      Modo Automático (Assumir Chat)
+                      <span className="sm:hidden">IA Auto (Assumir)</span>
+                      <span className="hidden sm:inline">
+                        Modo Automático (Assumir Chat)
+                      </span>
                     </>
                   ) : (
                     <>
                       <User className="h-3.5 w-3.5" />
-                      Modo Manual (Ativar IA)
+                      <span className="sm:hidden">Manual (Ativar IA)</span>
+                      <span className="hidden sm:inline">
+                        Modo Manual (Ativar IA)
+                      </span>
                     </>
                   )}
                 </button>
@@ -1070,11 +1139,11 @@ export function ConversationsPage({
 
             {/* Alerta Amarelo dentro do Chat quando transferido para Humano */}
             {selectedConv.needsHumanAttention && (
-              <div className="flex flex-col gap-2 border-b border-amber-400/40 bg-amber-500/15 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5">
+              <div className="flex shrink-0 flex-col gap-2 border-b border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-2.5">
                 <div className="flex min-w-0 flex-1 items-start gap-2 text-amber-200 sm:items-center">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400 sm:mt-0" />
                   <span className="min-w-0 break-words leading-snug">
-                    <strong>Atenção Humana solicitada:</strong>{' '}
+                    <strong>Atenção Humana:</strong>{' '}
                     {selectedConv.humanAttentionReason ||
                       'Conversa redirecionada para um atendente humano.'}
                   </span>
@@ -1092,9 +1161,9 @@ export function ConversationsPage({
 
             {/* Painel retrátil de Tags & Fluxo */}
             {showTagsPanel && (
-              <div className="border-b border-slate-800 bg-slate-900/60 px-5 py-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex flex-wrap items-center gap-2">
+              <div className="max-h-48 shrink-0 overflow-y-auto border-b border-slate-800 bg-slate-900/60 px-3.5 py-3 text-xs sm:px-5">
+                <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <span className="font-semibold text-slate-400">Tags do contato:</span>
                     {allTags.map((tag) => {
                       const active = (selectedConv.contact.tags || []).some(
@@ -1116,12 +1185,12 @@ export function ConversationsPage({
                       );
                     })}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-slate-400">Fluxo específico:</span>
+                  <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+                    <span className="shrink-0 font-semibold text-slate-400">Fluxo específico:</span>
                     <select
                       value={selectedConv.activeRuleId || ''}
                       onChange={(e) => handleAssignRule(e.target.value)}
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
+                      className="w-full max-w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 sm:w-auto sm:py-1"
                     >
                       <option value="">Usar hierarquia padrão (Individual → Tag → Global)</option>
                       {allRules.map((r) => (
@@ -1137,14 +1206,14 @@ export function ConversationsPage({
 
             {/* Painel de Resumo IA da Conversa */}
             {(showSummary || selectedConv.aiSummary) && showSummary && (
-              <div className="border-b border-emerald-500/20 bg-emerald-500/5 px-5 py-3">
+              <div className="max-h-40 shrink-0 overflow-y-auto border-b border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5 sm:px-5 sm:py-3">
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex-1">
+                  <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                      <Sparkles className="h-3.5 w-3.5" />
+                      <Sparkles className="h-3.5 w-3.5 shrink-0" />
                       Resumo Executivo da Conversa
                     </p>
-                    <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-200">
+                    <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-200">
                       {summarizing
                         ? 'Gerando resumo com a IA...'
                         : selectedConv.aiSummary || 'Clique em Resumo IA para gerar.'}
@@ -1152,7 +1221,7 @@ export function ConversationsPage({
                   </div>
                   <button
                     onClick={() => setShowSummary(false)}
-                    className="text-slate-400 hover:text-white"
+                    className="shrink-0 text-slate-400 hover:text-white"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -1161,7 +1230,10 @@ export function ConversationsPage({
             )}
 
             {/* Lista de Mensagens */}
-            <div className="flex-1 space-y-3 overflow-y-auto p-5">
+            <div
+              ref={messagesContainerRef}
+              className="min-h-0 flex-1 touch-pan-y space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-5"
+            >
               {messages.map((msg) => {
                 const isOutbound = msg.direction === 'OUTBOUND';
                 return (
@@ -1170,7 +1242,7 @@ export function ConversationsPage({
                     className={`flex ${isOutbound ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-sm ${
+                      className={`max-w-[88%] rounded-2xl px-3.5 py-2 text-sm shadow-sm sm:max-w-[78%] sm:px-4 sm:py-2.5 ${
                         !isOutbound
                           ? 'rounded-tl-sm border border-slate-800 bg-slate-900 text-slate-100'
                           : msg.senderType === 'AI'
@@ -1198,14 +1270,16 @@ export function ConversationsPage({
                         )}
                         {msg.senderType === 'CONTACT' && <span>Cliente</span>}
                       </div>
-                      <p className="whitespace-pre-wrap leading-relaxed">{msg.body}</p>
+                      <p className="whitespace-pre-wrap break-words leading-relaxed">
+                        {msg.body}
+                      </p>
                       {msg.imageAnalysis && (
                         <div className="mt-2 rounded-xl border border-emerald-500/25 bg-slate-950/70 p-2.5 text-xs text-slate-200">
                           <p className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-emerald-300">
                             <Eye className="h-3 w-3" />
                             Leitura da Imagem (IA)
                           </p>
-                          <p className="whitespace-pre-wrap leading-relaxed text-slate-300">
+                          <p className="whitespace-pre-wrap break-words leading-relaxed text-slate-300">
                             {msg.imageAnalysis}
                           </p>
                         </div>
@@ -1216,7 +1290,7 @@ export function ConversationsPage({
                             <Mic className="h-3 w-3" />
                             Transcrição do Áudio (IA)
                           </p>
-                          <p className="whitespace-pre-wrap leading-relaxed text-slate-300">
+                          <p className="whitespace-pre-wrap break-words leading-relaxed text-slate-300">
                             {msg.audioTranscript}
                           </p>
                         </div>
@@ -1237,27 +1311,27 @@ export function ConversationsPage({
             {/* Input de Envio Manual */}
             <form
               onSubmit={handleSend}
-              className="border-t border-slate-800 bg-slate-900/80 p-3.5"
+              className="shrink-0 border-t border-slate-800 bg-slate-900/80 p-2.5 sm:p-3.5"
             >
               {waState.status === 'DISCONNECTED' && (
                 <p className="mb-2 text-xs text-amber-300">
                   WhatsApp desconectado — conecte no Painel de Controle para enviar mensagens.
                 </p>
               )}
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2 sm:gap-2.5">
                 <input
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Digite uma mensagem manual (se configurado, a IA pausa neste chat automaticamente)..."
-                  className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                  placeholder="Digite uma mensagem manual..."
+                  className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none sm:px-4 sm:py-2.5"
                 />
                 <button
                   type="submit"
                   disabled={sending || !draft.trim()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50 sm:gap-2 sm:px-4 sm:py-2.5"
                 >
                   <Send className="h-4 w-4" />
-                  Enviar
+                  <span className="hidden sm:inline">Enviar</span>
                 </button>
               </div>
             </form>

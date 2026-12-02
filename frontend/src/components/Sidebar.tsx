@@ -130,7 +130,7 @@ export function Sidebar({
         ? 'bg-amber-400'
         : 'bg-emerald-400';
   return (
-    <aside className="flex w-full flex-col border-b border-slate-800 bg-slate-900/90 lg:h-full lg:max-h-screen lg:w-64 lg:shrink-0 lg:overflow-y-auto lg:border-r lg:border-b-0">
+    <aside className="flex w-full shrink-0 flex-col border-b border-slate-800 bg-slate-900/90 lg:h-full lg:max-h-screen lg:w-64 lg:shrink-0 lg:overflow-y-auto lg:border-r lg:border-b-0">
       <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
         <div className="flex items-center gap-2.5">
           <img
