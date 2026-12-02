@@ -66,10 +66,11 @@ conversationsRouter.get('/', async (req, res) => {
 conversationsRouter.post('/start', async (req, res) => {
   try {
     const userId = req.user!.id;
-    const { phone: rawPhone, name, message } = req.body as {
+    const { phone: rawPhone, name, message, mode } = req.body as {
       phone?: string;
       name?: string;
       message?: string;
+      mode?: 'AUTO' | 'MANUAL';
     };
 
     if (!rawPhone || rawPhone.replace(/\D/g, '').length < 8) {
@@ -77,20 +78,24 @@ conversationsRouter.post('/start', async (req, res) => {
       return;
     }
 
+    const initialMode =
+      String(mode || '').toUpperCase() === 'AUTO' ? 'AUTO' : 'MANUAL';
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+
     const { phone, jid } = normalizePhoneAndJid(rawPhone);
     const contact = await prisma.contact.upsert({
       where: { userId_jid: { userId, jid } },
-      update: name ? { name: name.trim() } : {},
-      create: { userId, phone, jid, name: name?.trim() || null },
+      update: cleanName ? { name: cleanName } : {},
+      create: { userId, phone, jid, name: cleanName || null },
     });
 
     const conversation = await prisma.conversation.upsert({
       where: { contactId: contact.id },
-      update: {},
+      update: mode ? { mode: initialMode } : {},
       create: {
         userId,
         contactId: contact.id,
-        mode: 'MANUAL',
+        mode: initialMode,
         lastMessageAt: new Date(),
       },
       include: {
@@ -110,6 +115,193 @@ conversationsRouter.post('/start', async (req, res) => {
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Erro ao iniciar conversa.',
+    });
+  }
+});
+
+interface ParsedNumberEntry {
+  phone: string;
+  name: string;
+}
+
+function parseBulkNumbersText(rawText: string): ParsedNumberEntry[] {
+  const lines = String(rawText || '')
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const results: ParsedNumberEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const line of lines) {
+    // Divide por ; , tab | ou " - "
+    const parts = line
+      .split(/[;,\t|]+|\s+-\s+/)
+      .map((p) => p.replace(/^["']+|["']+$/g, '').trim())
+      .filter(Boolean);
+
+    let phoneCandidate = '';
+    let nameCandidate = '';
+
+    for (const part of parts) {
+      const digits = part.replace(/\D/g, '');
+      if (!phoneCandidate && digits.length >= 8 && digits.length <= 15) {
+        phoneCandidate = digits;
+      } else if (!nameCandidate && !/^\d+$/.test(part)) {
+        nameCandidate = part;
+      }
+    }
+
+    // Fallback: extrai qualquer bloco numérico com 8-15 dígitos da linha
+    if (!phoneCandidate) {
+      const match = line.match(/(?:\+?\d[\d\s().-]{7,18}\d)/);
+      if (match) {
+        const digits = match[0].replace(/\D/g, '');
+        if (digits.length >= 8 && digits.length <= 15) {
+          phoneCandidate = digits;
+          const leftover = line
+            .replace(match[0], '')
+            .replace(/^[\s,;:|/-]+|[\s,;:|/-]+$/g, '')
+            .trim();
+          if (leftover && !nameCandidate) {
+            nameCandidate = leftover;
+          }
+        }
+      }
+    }
+
+    if (!phoneCandidate) continue;
+
+    const { phone } = normalizePhoneAndJid(phoneCandidate);
+    if (seen.has(phone)) continue;
+    seen.add(phone);
+
+    results.push({
+      phone,
+      name: nameCandidate.slice(0, 100),
+    });
+  }
+
+  return results;
+}
+
+conversationsRouter.post('/import-numbers', async (req, res) => {
+  try {
+    const userId = req.user!.id;
+    const {
+      rawText,
+      contacts: providedContacts,
+      mode = 'MANUAL',
+      useNumberAsName = false,
+      updateExistingMode = true,
+    } = req.body as {
+      rawText?: string;
+      contacts?: Array<{ phone?: string; name?: string }>;
+      mode?: 'AUTO' | 'MANUAL';
+      useNumberAsName?: boolean;
+      updateExistingMode?: boolean;
+    };
+
+    const targetMode: 'AUTO' | 'MANUAL' =
+      String(mode).toUpperCase() === 'AUTO' ? 'AUTO' : 'MANUAL';
+
+    let entries: ParsedNumberEntry[] = [];
+    if (Array.isArray(providedContacts) && providedContacts.length > 0) {
+      const seen = new Set<string>();
+      for (const item of providedContacts) {
+        const digits = String(item?.phone || '').replace(/\D/g, '');
+        if (digits.length < 8 || digits.length > 15) continue;
+        const { phone } = normalizePhoneAndJid(digits);
+        if (seen.has(phone)) continue;
+        seen.add(phone);
+        entries.push({
+          phone,
+          name: String(item?.name || '').trim().slice(0, 100),
+        });
+      }
+    } else if (rawText?.trim()) {
+      entries = parseBulkNumbersText(rawText);
+    }
+
+    if (entries.length === 0) {
+      res.status(400).json({
+        error:
+          'Nenhum número válido encontrado. Cole um número por linha (com DDD) ou envie um arquivo .csv/.txt.',
+      });
+      return;
+    }
+
+    const limited = entries.slice(0, 1000);
+    let createdCount = 0;
+    let updatedCount = 0;
+    let firstConversationId: string | null = null;
+
+    for (const entry of limited) {
+      const { phone, jid } = normalizePhoneAndJid(entry.phone);
+      const finalName = useNumberAsName ? null : entry.name.trim() || null;
+
+      const existingContact = await prisma.contact.findUnique({
+        where: { userId_jid: { userId, jid } },
+      });
+
+      const contact = existingContact
+        ? await prisma.contact.update({
+            where: { id: existingContact.id },
+            data: finalName ? { name: finalName } : {},
+          })
+        : await prisma.contact.create({
+            data: { userId, phone, jid, name: finalName },
+          });
+
+      const existingConv = await prisma.conversation.findUnique({
+        where: { contactId: contact.id },
+      });
+
+      if (existingConv) {
+        if (updateExistingMode && existingConv.mode !== targetMode) {
+          await prisma.conversation.update({
+            where: { id: existingConv.id },
+            data: { mode: targetMode },
+          });
+        }
+        updatedCount += 1;
+        if (!firstConversationId) firstConversationId = existingConv.id;
+      } else {
+        const createdConv = await prisma.conversation.create({
+          data: {
+            userId,
+            contactId: contact.id,
+            mode: targetMode,
+            lastMessageAt: new Date(),
+            unreadCount: 0,
+          },
+        });
+        createdCount += 1;
+        if (!firstConversationId) firstConversationId = createdConv.id;
+      }
+    }
+
+    emitUserEvent(userId, 'conversation:updated', { bulkImported: true });
+    emitUserEvent(userId, 'dashboard:refresh', {});
+    await logActivity(
+      userId,
+      'WHATSAPP',
+      `Importação de números concluída: ${createdCount} novo(s), ${updatedCount} já existente(s) (modo ${targetMode === 'AUTO' ? 'IA Automática' : 'Manual'}).`,
+      'SUCCESS'
+    );
+
+    res.status(201).json({
+      importedCount: createdCount + updatedCount,
+      createdCount,
+      updatedCount,
+      firstConversationId,
+      mode: targetMode,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : 'Erro ao importar números.',
     });
   }
 });
@@ -157,6 +349,7 @@ conversationsRouter.post('/import', async (req, res) => {
       mySenderName,
       mode = 'MANUAL',
       autoSummarize = false,
+      useNumberAsName = false,
       rawText,
       messages: providedMessages,
     } = req.body as {
@@ -165,6 +358,7 @@ conversationsRouter.post('/import', async (req, res) => {
       mySenderName?: string;
       mode?: 'AUTO' | 'MANUAL';
       autoSummarize?: boolean;
+      useNumberAsName?: boolean;
       rawText?: string;
       messages?: Array<{ sender: string; body: string; timestamp?: string | null }>;
     };
@@ -196,11 +390,13 @@ conversationsRouter.post('/import', async (req, res) => {
     const trimmed = parsedMessages.slice(-1000);
     const normalizedMe = (mySenderName || '').trim().toLowerCase();
 
-    // Tenta inferir nome do contato a partir do outro participante se não informado
-    const inferredContactName =
-      contactName?.trim() ||
-      trimmed.find((m) => m.sender.trim().toLowerCase() !== normalizedMe)?.sender ||
-      null;
+    // Tenta inferir nome do contato a partir do outro participante se não informado (exceto quando o usuário escolheu manter o número como nome)
+    const inferredContactName = useNumberAsName
+      ? null
+      : contactName?.trim() ||
+        trimmed.find((m) => m.sender.trim().toLowerCase() !== normalizedMe)
+          ?.sender ||
+        null;
 
     const { phone, jid } = normalizePhoneAndJid(rawPhone);
     const contact = await prisma.contact.upsert({
@@ -640,8 +836,10 @@ conversationsRouter.patch('/:id/contact', async (req, res) => {
     await prisma.contact.update({
       where: { id: conv.contactId },
       data: {
-        ...(name !== undefined ? { name: name.trim() || null } : {}),
-        ...(notes !== undefined ? { notes: notes.trim() || null } : {}),
+        ...(name !== undefined
+          ? { name: String(name).trim().slice(0, 100) || null }
+          : {}),
+        ...(notes !== undefined ? { notes: String(notes).trim() || null } : {}),
       },
     });
 

@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BellRing,
   Bot,
+  Check,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   Megaphone,
   MessageSquarePlus,
   Mic,
+  Pencil,
   RotateCcw,
   Search,
   Send,
@@ -22,9 +24,17 @@ import {
   Tag as TagIcon,
   Upload,
   User,
+  Users,
   X,
 } from 'lucide-react';
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
+import {
+  ChangeEvent,
+  FormEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { api } from '../lib/api';
 import { socket } from '../lib/socket';
 import {
@@ -35,6 +45,58 @@ import {
   Tag,
   WhatsAppState,
 } from '../types';
+
+function parseNumbersPreview(rawText: string): Array<{ phone: string; name: string }> {
+  const lines = String(rawText || '')
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const out: Array<{ phone: string; name: string }> = [];
+  const seen = new Set<string>();
+
+  for (const line of lines) {
+    const parts = line
+      .split(/[;,\t|]+|\s+-\s+/)
+      .map((p) => p.replace(/^["']+|["']+$/g, '').trim())
+      .filter(Boolean);
+
+    let phone = '';
+    let name = '';
+    for (const part of parts) {
+      const digits = part.replace(/\D/g, '');
+      if (!phone && digits.length >= 8 && digits.length <= 15) {
+        phone = digits;
+      } else if (!name && !/^\d+$/.test(part)) {
+        name = part;
+      }
+    }
+
+    if (!phone) {
+      const match = line.match(/(?:\+?\d[\d\s().-]{7,18}\d)/);
+      if (match) {
+        const digits = match[0].replace(/\D/g, '');
+        if (digits.length >= 8 && digits.length <= 15) {
+          phone = digits;
+          const leftover = line
+            .replace(match[0], '')
+            .replace(/^[\s,;:|/-]+|[\s,;:|/-]+$/g, '')
+            .trim();
+          if (leftover && !name) name = leftover;
+        }
+      }
+    }
+
+    if (!phone) continue;
+    const normalized =
+      phone.length === 10 || phone.length === 11 ? `55${phone}` : phone;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push({ phone: normalized, name: name.slice(0, 100) });
+  }
+  return out;
+}
 
 interface Props {
   waState: WhatsAppState;
@@ -68,11 +130,26 @@ export function ConversationsPage({
   const [newPhone, setNewPhone] = useState('');
   const [newName, setNewName] = useState('');
   const [newFirstMsg, setNewFirstMsg] = useState('');
+  const [newMode, setNewMode] = useState<'MANUAL' | 'AUTO'>('MANUAL');
 
-  // Modal Importar Conversa Antiga
+  // Edição inline do nome do contato
+  const [editingContactName, setEditingContactName] = useState(false);
+  const [contactNameDraft, setContactNameDraft] = useState('');
+  const [savingContactName, setSavingContactName] = useState(false);
+
+  // Modal Importar (Números ou Conversa Antiga)
   const [showImportModal, setShowImportModal] = useState(false);
+  const [importTab, setImportTab] = useState<'numbers' | 'chat'>('numbers');
+  const [numbersRawText, setNumbersRawText] = useState('');
+  const [numbersMode, setNumbersMode] = useState<'MANUAL' | 'AUTO'>('MANUAL');
+  const [numbersUseNumberAsName, setNumbersUseNumberAsName] = useState(false);
+  const [numbersUpdateExistingMode, setNumbersUpdateExistingMode] =
+    useState(true);
+  const [importingNumbers, setImportingNumbers] = useState(false);
+
   const [importPhone, setImportPhone] = useState('');
   const [importContactName, setImportContactName] = useState('');
+  const [importUseNumberAsName, setImportUseNumberAsName] = useState(false);
   const [importRawText, setImportRawText] = useState('');
   const [importSpeakers, setImportSpeakers] = useState<string[]>([]);
   const [importMySender, setImportMySender] = useState('');
@@ -141,6 +218,8 @@ export function ConversationsPage({
   }, [initialConversationId, onConsumedInitialConversation]);
 
   useEffect(() => {
+    setEditingContactName(false);
+    setContactNameDraft('');
     if (!selectedId) {
       setMessages([]);
       return;
@@ -298,6 +377,92 @@ export function ConversationsPage({
     }
   };
 
+  const previewParsedNumbers = useMemo(
+    () => parseNumbersPreview(numbersRawText),
+    [numbersRawText]
+  );
+
+  const handleStartEditContactName = () => {
+    if (!selectedConv) return;
+    setContactNameDraft(selectedConv.contact.name || '');
+    setEditingContactName(true);
+  };
+
+  const handleSaveContactName = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!selectedConv || savingContactName) return;
+    setSavingContactName(true);
+    try {
+      const updated = await api.patch<Conversation>(
+        `/conversations/${selectedConv.id}/contact`,
+        { name: contactNameDraft }
+      );
+      setConversations((prev) =>
+        prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c))
+      );
+      setEditingContactName(false);
+    } catch (err) {
+      alert(
+        err instanceof Error ? err.message : 'Erro ao salvar nome do contato.'
+      );
+    } finally {
+      setSavingContactName(false);
+    }
+  };
+
+  const handleNumbersFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || '');
+      setNumbersRawText((prev) =>
+        prev.trim() ? `${prev.trim()}\n${content}` : content
+      );
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleConfirmImportNumbers = async (e: FormEvent) => {
+    e.preventDefault();
+    if (previewParsedNumbers.length === 0) {
+      alert(
+        'Cole ao menos um número válido (com DDD) ou selecione um arquivo .csv/.txt.'
+      );
+      return;
+    }
+    setImportingNumbers(true);
+    try {
+      const res = await api.post<{
+        importedCount: number;
+        createdCount: number;
+        updatedCount: number;
+        firstConversationId: string | null;
+      }>('/conversations/import-numbers', {
+        contacts: previewParsedNumbers,
+        mode: numbersMode,
+        useNumberAsName: numbersUseNumberAsName,
+        updateExistingMode: numbersUpdateExistingMode,
+      });
+      await loadConversations();
+      if (res.importedCount === 1 && res.firstConversationId) {
+        setSelectedId(res.firstConversationId);
+      }
+      setShowImportModal(false);
+      setNumbersRawText('');
+      alert(
+        `Importação concluída! ${res.createdCount} novo(s) e ${res.updatedCount} atualizado(s) em modo ${
+          numbersMode === 'AUTO' ? 'IA Automática' : 'Manual'
+        }.`
+      );
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Erro ao importar números.');
+    } finally {
+      setImportingNumbers(false);
+    }
+  };
+
   const handleStartConversation = async (e: FormEvent) => {
     e.preventDefault();
     try {
@@ -305,6 +470,7 @@ export function ConversationsPage({
         phone: newPhone,
         name: newName,
         message: newFirstMsg,
+        mode: newMode,
       });
       await loadConversations();
       setSelectedId(conv.id);
@@ -312,6 +478,7 @@ export function ConversationsPage({
       setNewPhone('');
       setNewName('');
       setNewFirstMsg('');
+      setNewMode('MANUAL');
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Erro ao iniciar conversa.');
     }
@@ -386,7 +553,8 @@ export function ConversationsPage({
         importedCount: number;
       }>('/conversations/import', {
         phone: importPhone,
-        contactName: importContactName,
+        contactName: importUseNumberAsName ? '' : importContactName,
+        useNumberAsName: importUseNumberAsName,
         mySenderName: importMySender,
         mode: importMode,
         autoSummarize: importAutoSummarize,
@@ -400,6 +568,7 @@ export function ConversationsPage({
       setShowImportModal(false);
       setImportPhone('');
       setImportContactName('');
+      setImportUseNumberAsName(false);
       setImportRawText('');
       setImportSpeakers([]);
       setImportMySender('');
@@ -772,7 +941,7 @@ export function ConversationsPage({
             <div className="flex items-center gap-1.5">
               <button
                 onClick={() => setShowImportModal(true)}
-                title="Importar conversa antiga (.txt do WhatsApp ou texto)"
+                title="Importar números em massa (.csv/.txt) ou conversa antiga do WhatsApp"
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
               >
                 <Upload className="h-3.5 w-3.5 text-emerald-400" />
@@ -1014,9 +1183,56 @@ export function ConversationsPage({
                     <ArrowLeft className="h-4 w-4" />
                   </button>
                   <div className="min-w-0 flex-1">
-                    <h3 className="truncate text-sm font-bold text-white">
-                      {selectedConv.contact.name || selectedConv.contact.phone}
-                    </h3>
+                    {editingContactName ? (
+                      <form
+                        onSubmit={handleSaveContactName}
+                        className="flex items-center gap-1.5"
+                      >
+                        <input
+                          autoFocus
+                          value={contactNameDraft}
+                          onChange={(e) => setContactNameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setEditingContactName(false);
+                            }
+                          }}
+                          placeholder="Nome (vazio = usar número)"
+                          className="min-w-0 flex-1 rounded-lg border border-emerald-500/60 bg-slate-950 px-2.5 py-1 text-xs font-semibold text-white placeholder-slate-500 focus:outline-none sm:max-w-xs sm:text-sm"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingContactName}
+                          title="Salvar nome"
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500 text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingContactName(false)}
+                          title="Cancelar edição"
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-300 transition hover:bg-slate-700 hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="truncate text-sm font-bold text-white">
+                          {selectedConv.contact.name ||
+                            selectedConv.contact.phone}
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={handleStartEditContactName}
+                          title="Editar nome do contato"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-800 hover:text-emerald-300"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400">
                       <span className="shrink-0">
                         +{selectedConv.contact.phone}
@@ -1339,21 +1555,18 @@ export function ConversationsPage({
         )}
       </div>
 
-      {/* Modal Importar Conversa Antiga */}
+      {/* Modal Importar (Números ou Conversa Antiga) */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <form
-            onSubmit={handleConfirmImport}
-            className="max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-6"
-          >
-            <div className="flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+          <div className="max-h-[92dvh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-6">
+            <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="flex items-center gap-2 text-base font-bold text-white">
                   <Upload className="h-5 w-5 text-emerald-400" />
-                  Importar Conversa Antiga do WhatsApp
+                  Importar Números ou Conversas
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-400">
-                  Traga o histórico anterior para a IA ter contexto completo quando esse cliente responder novamente.
+                  Cadastre vários números de uma vez ou importe o histórico de uma conversa antiga, já escolhendo Manual ou IA.
                 </p>
               </div>
               <button
@@ -1365,191 +1578,421 @@ export function ConversationsPage({
               </button>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-400">
-                  WhatsApp do Contato (com DDD) *
-                </label>
-                <input
-                  required
-                  value={importPhone}
-                  onChange={(e) => setImportPhone(e.target.value)}
-                  placeholder="Ex: 5511999998888 ou 11999998888"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-400">
-                  Nome do Contato (opcional)
-                </label>
-                <input
-                  value={importContactName}
-                  onChange={(e) => setImportContactName(e.target.value)}
-                  placeholder="Detectado automaticamente se vazio"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
-                />
-              </div>
+            {/* Abas do Modal de Importação */}
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1">
+              <button
+                type="button"
+                onClick={() => setImportTab('numbers')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  importTab === 'numbers'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                Importar Números
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportTab('chat')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  importTab === 'chat'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Importar Conversa (.txt)
+              </button>
             </div>
 
-            {/* Upload .txt ou Colar Texto */}
-            <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                  <FileText className="h-4 w-4 text-emerald-400" />
-                  1. Envie o arquivo .txt do WhatsApp ou cole o texto
-                </span>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25">
-                  <Upload className="h-3.5 w-3.5" />
-                  {parsingImport ? 'Lendo...' : 'Selecionar arquivo .txt'}
-                  <input
-                    type="file"
-                    accept=".txt,text/plain"
-                    onChange={handleImportFileChange}
-                    className="hidden"
+            {importTab === 'numbers' ? (
+              <form onSubmit={handleConfirmImportNumbers} className="space-y-4">
+                <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 sm:p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-200">
+                      1. Cole os números (um por linha) ou envie um arquivo .csv / .txt
+                    </span>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25">
+                      <Upload className="h-3.5 w-3.5" />
+                      Carregar .csv / .txt
+                      <input
+                        type="file"
+                        accept=".csv,.txt,text/csv,text/plain"
+                        onChange={handleNumbersFileChange}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Pode colar só o número ou número + nome (ex.: <code>11999998888</code>, <code>João Silva; 11988887777</code> ou <code>5551999990000, Maria</code>).
+                  </p>
+                  <textarea
+                    rows={5}
+                    value={numbersRawText}
+                    onChange={(e) => setNumbersRawText(e.target.value)}
+                    placeholder={`11999998888\nJoão Silva; 11988887777\n5551999990000, Maria`}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 p-3 font-mono text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                   />
-                </label>
-              </div>
-              <p className="text-[11px] text-slate-500">
-                No WhatsApp: abra a conversa → menu (⋮) → Mais → Exportar conversa → <strong>Sem mídia</strong>.
-              </p>
 
-              <textarea
-                rows={4}
-                value={importRawText}
-                onChange={(e) => setImportRawText(e.target.value)}
-                placeholder={`Ou cole aqui no formato exportado pelo WhatsApp ou "Nome: mensagem":\n25/11/2026 14:30 - João: Olá, qual o valor?\n25/11/2026 14:31 - André: Olá João! Custa R$ 97.`}
-                className="w-full rounded-xl border border-slate-700 bg-slate-900 p-3 font-mono text-xs text-white"
-              />
-              {importRawText.trim() && (
-                <button
-                  type="button"
-                  onClick={handleParseImportText}
-                  disabled={parsingImport}
-                  className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-                >
-                  {parsingImport ? 'Interpretando...' : 'Analisar Texto Colado'}
-                </button>
-              )}
-            </div>
-
-            {/* Seleção de quem é você + Preview */}
-            {importParsedMessages.length > 0 && (
-              <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-emerald-300">
-                    ✓ {importParsedMessages.length} mensagem(ns) reconhecida(s)
-                  </span>
-                  <span className="text-slate-400">
-                    {importSpeakers.length} participante(s)
-                  </span>
+                  {previewParsedNumbers.length > 0 && (
+                    <div className="space-y-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-2.5">
+                      <p className="text-xs font-bold text-emerald-300">
+                        ✓ {previewParsedNumbers.length} número(s) válido(s) detectado(s)
+                      </p>
+                      <div className="max-h-28 space-y-1 overflow-y-auto text-[11px]">
+                        {previewParsedNumbers.slice(0, 6).map((item) => (
+                          <div
+                            key={item.phone}
+                            className="flex items-center justify-between gap-2 text-slate-300"
+                          >
+                            <span className="truncate font-medium text-white">
+                              {numbersUseNumberAsName || !item.name
+                                ? `+${item.phone}`
+                                : item.name}
+                            </span>
+                            <span className="shrink-0 text-[10px] text-slate-400">
+                              {numbersUseNumberAsName || !item.name
+                                ? 'usará o número (editável depois)'
+                                : `+${item.phone}`}
+                            </span>
+                          </div>
+                        ))}
+                        {previewParsedNumbers.length > 6 && (
+                          <p className="text-slate-500">
+                            ... e mais {previewParsedNumbers.length - 6} contato(s)
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {importSpeakers.length > 0 && (
+                {/* Escolha de Modo Inicial: Manual vs IA */}
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+                    2. Como deseja adicionar estes contatos?
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNumbersMode('MANUAL')}
+                      className={`flex items-center gap-2.5 rounded-xl border p-3 text-left transition ${
+                        numbersMode === 'MANUAL'
+                          ? 'border-sky-400 bg-sky-500/15 text-white'
+                          : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      <User className="h-4 w-4 shrink-0 text-sky-400" />
+                      <div>
+                        <p className="text-xs font-bold">Modo Manual</p>
+                        <p className="text-[10px] opacity-80">
+                          IA pausada até você ativar
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNumbersMode('AUTO')}
+                      className={`flex items-center gap-2.5 rounded-xl border p-3 text-left transition ${
+                        numbersMode === 'AUTO'
+                          ? 'border-emerald-400 bg-emerald-500/15 text-white'
+                          : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      <Bot className="h-4 w-4 shrink-0 text-emerald-400" />
+                      <div>
+                        <p className="text-xs font-bold">IA Automática</p>
+                        <p className="text-[10px] opacity-80">
+                          IA já ativa para responder
+                        </p>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3 text-xs text-slate-300">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={numbersUseNumberAsName}
+                      onChange={(e) =>
+                        setNumbersUseNumberAsName(e.target.checked)
+                      }
+                      className="accent-emerald-500"
+                    />
+                    <span>
+                      Deixar o <strong>número como nome</strong> por enquanto (você pode editar o nome na conversa depois)
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={numbersUpdateExistingMode}
+                      onChange={(e) =>
+                        setNumbersUpdateExistingMode(e.target.checked)
+                      }
+                      className="accent-emerald-500"
+                    />
+                    <span>
+                      Se o número já existir nas conversas, atualizar também o modo (Manual / IA)
+                    </span>
+                  </label>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowImportModal(false)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      importingNumbers || previewParsedNumbers.length === 0
+                    }
+                    className="rounded-xl bg-emerald-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    {importingNumbers
+                      ? 'Importando...'
+                      : `Importar ${previewParsedNumbers.length || ''} Número(s)`}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleConfirmImport} className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2">
                   <div>
-                    <p className="mb-1.5 text-xs font-semibold text-white">
-                      2. Qual destes nomes representa VOCÊ (suas mensagens enviadas)?
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      {importSpeakers.map((sp) => (
-                        <button
-                          key={sp}
-                          type="button"
-                          onClick={() => {
-                            setImportMySender(sp);
-                            const other = importSpeakers.find((s) => s !== sp);
-                            if (other) setImportContactName(other);
-                          }}
-                          className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-                            importMySender === sp
-                              ? 'border-emerald-400 bg-emerald-500 text-slate-950'
-                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          {importMySender === sp ? '✓ Sou eu: ' : ''}
-                          {sp}
-                        </button>
+                    <label className="mb-1 block text-xs font-medium text-slate-400">
+                      WhatsApp do Contato (com DDD) *
+                    </label>
+                    <input
+                      required
+                      value={importPhone}
+                      onChange={(e) => setImportPhone(e.target.value)}
+                      placeholder="Ex: 5511999998888 ou 11999998888"
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-400">
+                      Nome do Contato (opcional)
+                    </label>
+                    <input
+                      disabled={importUseNumberAsName}
+                      value={importUseNumberAsName ? '' : importContactName}
+                      onChange={(e) => setImportContactName(e.target.value)}
+                      placeholder={
+                        importUseNumberAsName
+                          ? 'Usará o número (editável depois)'
+                          : 'Detectado automaticamente se vazio'
+                      }
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white disabled:opacity-50"
+                    />
+                    <label className="mt-1.5 flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
+                      <input
+                        type="checkbox"
+                        checked={importUseNumberAsName}
+                        onChange={(e) =>
+                          setImportUseNumberAsName(e.target.checked)
+                        }
+                        className="accent-emerald-500"
+                      />
+                      Deixar o número como nome por enquanto
+                    </label>
+                  </div>
+                </div>
+
+                {/* Upload .txt ou Colar Texto */}
+                <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                      <FileText className="h-4 w-4 text-emerald-400" />
+                      1. Envie o arquivo .txt do WhatsApp ou cole o texto
+                    </span>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25">
+                      <Upload className="h-3.5 w-3.5" />
+                      {parsingImport ? 'Lendo...' : 'Selecionar arquivo .txt'}
+                      <input
+                        type="file"
+                        accept=".txt,text/plain"
+                        onChange={handleImportFileChange}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    No WhatsApp: abra a conversa → menu (⋮) → Mais → Exportar conversa → <strong>Sem mídia</strong>.
+                  </p>
+
+                  <textarea
+                    rows={4}
+                    value={importRawText}
+                    onChange={(e) => setImportRawText(e.target.value)}
+                    placeholder={`Ou cole aqui no formato exportado pelo WhatsApp ou "Nome: mensagem":\n25/11/2026 14:30 - João: Olá, qual o valor?\n25/11/2026 14:31 - André: Olá João! Custa R$ 97.`}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 p-3 font-mono text-xs text-white"
+                  />
+                  {importRawText.trim() && (
+                    <button
+                      type="button"
+                      onClick={handleParseImportText}
+                      disabled={parsingImport}
+                      className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                    >
+                      {parsingImport ? 'Interpretando...' : 'Analisar Texto Colado'}
+                    </button>
+                  )}
+                </div>
+
+                {/* Seleção de quem é você + Preview */}
+                {importParsedMessages.length > 0 && (
+                  <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-emerald-300">
+                        ✓ {importParsedMessages.length} mensagem(ns) reconhecida(s)
+                      </span>
+                      <span className="text-slate-400">
+                        {importSpeakers.length} participante(s)
+                      </span>
+                    </div>
+
+                    {importSpeakers.length > 0 && (
+                      <div>
+                        <p className="mb-1.5 text-xs font-semibold text-white">
+                          2. Qual destes nomes representa VOCÊ (suas mensagens enviadas)?
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {importSpeakers.map((sp) => (
+                            <button
+                              key={sp}
+                              type="button"
+                              onClick={() => {
+                                setImportMySender(sp);
+                                const other = importSpeakers.find((s) => s !== sp);
+                                if (other && !importUseNumberAsName) {
+                                  setImportContactName(other);
+                                }
+                              }}
+                              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                                importMySender === sp
+                                  ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              {importMySender === sp ? '✓ Sou eu: ' : ''}
+                              {sp}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="max-h-32 space-y-1 overflow-y-auto rounded-lg bg-slate-950/70 p-2.5 text-[11px]">
+                      {importParsedMessages.slice(0, 5).map((m, i) => (
+                        <p key={i} className="truncate text-slate-300">
+                          <span
+                            className={
+                              m.sender === importMySender
+                                ? 'font-semibold text-sky-300'
+                                : 'font-semibold text-emerald-300'
+                            }
+                          >
+                            [{m.sender === importMySender ? 'Você' : m.sender}]:
+                          </span>{' '}
+                          {m.body}
+                        </p>
                       ))}
+                      {importParsedMessages.length > 5 && (
+                        <p className="text-slate-500">
+                          ... e mais {importParsedMessages.length - 5} mensagem(ns)
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}
 
-                <div className="max-h-32 space-y-1 overflow-y-auto rounded-lg bg-slate-950/70 p-2.5 text-[11px]">
-                  {importParsedMessages.slice(0, 5).map((m, i) => (
-                    <p key={i} className="truncate text-slate-300">
-                      <span
-                        className={
-                          m.sender === importMySender
-                            ? 'font-semibold text-sky-300'
-                            : 'font-semibold text-emerald-300'
-                        }
-                      >
-                        [{m.sender === importMySender ? 'Você' : m.sender}]:
-                      </span>{' '}
-                      {m.body}
-                    </p>
-                  ))}
-                  {importParsedMessages.length > 5 && (
-                    <p className="text-slate-500">
-                      ... e mais {importParsedMessages.length - 5} mensagem(ns)
-                    </p>
-                  )}
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+                    Modo Inicial Após Importar
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setImportMode('MANUAL')}
+                      className={`flex items-center gap-2 rounded-xl border p-2.5 text-left transition ${
+                        importMode === 'MANUAL'
+                          ? 'border-sky-400 bg-sky-500/15 text-white'
+                          : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      <User className="h-4 w-4 shrink-0 text-sky-400" />
+                      <div>
+                        <p className="text-xs font-bold">Modo Manual</p>
+                        <p className="text-[10px] opacity-80">
+                          Você revisa antes da IA
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportMode('AUTO')}
+                      className={`flex items-center gap-2 rounded-xl border p-2.5 text-left transition ${
+                        importMode === 'AUTO'
+                          ? 'border-emerald-400 bg-emerald-500/15 text-white'
+                          : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      <Bot className="h-4 w-4 shrink-0 text-emerald-400" />
+                      <div>
+                        <p className="text-xs font-bold">IA Automática</p>
+                        <p className="text-[10px] opacity-80">
+                          IA já responde próximas msgs
+                        </p>
+                      </div>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-400">
-                  Modo Inicial Após Importar
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={importAutoSummarize}
+                    onChange={(e) => setImportAutoSummarize(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  Gerar resumo executivo com IA ao importar
                 </label>
-                <select
-                  value={importMode}
-                  onChange={(e) =>
-                    setImportMode(e.target.value as 'MANUAL' | 'AUTO')
-                  }
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                >
-                  <option value="MANUAL">Manual (você revisa antes de ativar IA)</option>
-                  <option value="AUTO">Automático (IA já responde próximas msgs)</option>
-                </select>
-              </div>
-              <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={importAutoSummarize}
-                  onChange={(e) => setImportAutoSummarize(e.target.checked)}
-                  className="accent-emerald-500"
-                />
-                Gerar resumo executivo com IA ao importar
-              </label>
-            </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowImportModal(false)}
-                className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={importing}
-                className="rounded-xl bg-emerald-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-              >
-                {importing ? 'Importando...' : 'Importar Conversa'}
-              </button>
-            </div>
-          </form>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowImportModal(false)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={importing}
+                    className="rounded-xl bg-emerald-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    {importing ? 'Importando...' : 'Importar Conversa'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         </div>
       )}
 
       {/* Modal Iniciar Nova Conversa */}
       {showNewModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-4">
           <form
             onSubmit={handleStartConversation}
-            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6"
+            className="max-h-[92dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">
@@ -1565,7 +2008,7 @@ export function ConversationsPage({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-400">
-                WhatsApp (com DDD)
+                WhatsApp (com DDD) *
               </label>
               <input
                 required
@@ -1577,14 +2020,51 @@ export function ConversationsPage({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-400">
-                Nome do Contato (opcional)
+                Nome do Contato (opcional — se vazio, fica o número)
               </label>
               <input
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="Ex: João Silva"
+                placeholder="Ex: João Silva (pode editar depois)"
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
               />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-400">
+                Modo Inicial da Conversa
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewMode('MANUAL')}
+                  className={`flex items-center gap-2 rounded-xl border p-2.5 text-left transition ${
+                    newMode === 'MANUAL'
+                      ? 'border-sky-400 bg-sky-500/15 text-white'
+                      : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700'
+                  }`}
+                >
+                  <User className="h-4 w-4 shrink-0 text-sky-400" />
+                  <div>
+                    <p className="text-xs font-bold">Manual</p>
+                    <p className="text-[10px] opacity-80">IA pausada</p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewMode('AUTO')}
+                  className={`flex items-center gap-2 rounded-xl border p-2.5 text-left transition ${
+                    newMode === 'AUTO'
+                      ? 'border-emerald-400 bg-emerald-500/15 text-white'
+                      : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700'
+                  }`}
+                >
+                  <Bot className="h-4 w-4 shrink-0 text-emerald-400" />
+                  <div>
+                    <p className="text-xs font-bold">IA Automática</p>
+                    <p className="text-[10px] opacity-80">IA já ativa</p>
+                  </div>
+                </button>
+              </div>
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-400">
