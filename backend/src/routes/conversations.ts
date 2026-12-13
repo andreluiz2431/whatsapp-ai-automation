@@ -151,6 +151,10 @@ conversationsRouter.post('/start', rejectTeamAgent, async (req, res) => {
     emitUserEvent(userId, 'conversation:updated', conversation);
     res.status(201).json(conversation);
   } catch (err) {
+    console.error(
+      `[Conversations][POST /start] Erro ao iniciar conversa (${req.user?.id}):`,
+      err instanceof Error ? err.message : err
+    );
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Erro ao iniciar conversa.',
     });
@@ -719,6 +723,10 @@ conversationsRouter.post('/:id/send', async (req, res) => {
       });
     res.json(result);
   } catch (err) {
+    console.error(
+      `[Conversations][POST /:id/send] Erro ao enviar mensagem (${req.params.id}):`,
+      err instanceof Error ? err.message : err
+    );
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Erro ao enviar mensagem.',
     });

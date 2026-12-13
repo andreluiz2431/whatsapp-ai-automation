@@ -1164,6 +1164,76 @@ class UserWhatsAppSession {
     }
   }
 
+  /**
+   * Resolve o JID realmente registrado no WhatsApp para números @s.whatsapp.net
+   * (especialmente números brasileiros com/sem 9º dígito, como DDD 51).
+   */
+  private async resolveDeliverableJid(jid: string): Promise<string> {
+    if (!this.sock || !jid || !jid.endsWith('@s.whatsapp.net')) {
+      return jid;
+    }
+
+    const digits = jid.split('@')[0].replace(/\D/g, '');
+    if (!digits) return jid;
+
+    // Monta candidatos: primeiro o número informado; se for celular BR (55 + DDD + 9 + 8 dígitos ou sem 9), tenta a variante alternativa
+    const candidates: string[] = [digits];
+    if (digits.startsWith('55') && digits.length === 13 && digits[4] === '9') {
+      candidates.push(`${digits.slice(0, 4)}${digits.slice(5)}`);
+    } else if (digits.startsWith('55') && digits.length === 12) {
+      candidates.push(`${digits.slice(0, 4)}9${digits.slice(4)}`);
+    }
+
+    try {
+      const results = await Promise.race([
+        this.sock.onWhatsApp(...candidates),
+        sleep(4000).then(() => undefined),
+      ]);
+      if (Array.isArray(results) && results.length > 0) {
+        const found = results.find((r) => r?.exists && r?.jid);
+        if (found?.jid) {
+          return found.jid;
+        }
+      }
+    } catch {
+      // fallback silencioso para o JID original
+    }
+    return jid;
+  }
+
+  private purgeContactSignalSession(jid: string): number {
+    const senderId = jid.split('@')[0]?.split(':')[0]?.replace(/\D/g, '');
+    if (!senderId || senderId.length < 5) return 0;
+    let removed = 0;
+    try {
+      if (fs.existsSync(this.sessionPath)) {
+        const files = fs.readdirSync(this.sessionPath);
+        for (const file of files) {
+          if (
+            file.startsWith(`session-${senderId}.`) ||
+            file === `session-${senderId}.json`
+          ) {
+            try {
+              fs.rmSync(path.join(this.sessionPath, file), { force: true });
+              removed++;
+            } catch {
+              // ignora
+            }
+          }
+        }
+      }
+      this.signalKeyCache.deleteMatching(
+        (key) =>
+          key === `session.${senderId}` ||
+          key.startsWith(`session.${senderId}.`)
+      );
+      this.userDevicesCache.del(senderId);
+    } catch {
+      // ignora
+    }
+    return removed;
+  }
+
   public async simulateTypingAndSend(
     jid: string,
     text: string,
@@ -1177,13 +1247,15 @@ class UserWhatsAppSession {
       throw new Error('WhatsApp não está conectado.');
     }
 
+    const effectiveJid = await this.resolveDeliverableJid(jid);
+
     if (simulateTyping) {
       try {
         // Timeout de segurança para presenceSubscribe nunca travar envio em contas Business/@lid
         await Promise.race([
           (async () => {
-            await this.sock!.presenceSubscribe(jid);
-            await this.sock!.sendPresenceUpdate('composing', jid);
+            await this.sock!.presenceSubscribe(effectiveJid);
+            await this.sock!.sendPresenceUpdate('composing', effectiveJid);
           })(),
           sleep(2000),
         ]);
@@ -1192,7 +1264,7 @@ class UserWhatsAppSession {
         while (Date.now() < deadline) {
           if (shouldCancel?.()) {
             await Promise.race([
-              this.sock.sendPresenceUpdate('paused', jid),
+              this.sock.sendPresenceUpdate('paused', effectiveJid),
               sleep(800),
             ]);
             throw new Error('REPLY_CANCELLED');
@@ -1200,7 +1272,7 @@ class UserWhatsAppSession {
           await sleep(Math.min(250, deadline - Date.now()));
         }
         await Promise.race([
-          this.sock.sendPresenceUpdate('paused', jid),
+          this.sock.sendPresenceUpdate('paused', effectiveJid),
           sleep(1500),
         ]);
       } catch (err) {
@@ -1215,7 +1287,44 @@ class UserWhatsAppSession {
       throw new Error('REPLY_CANCELLED');
     }
 
-    const sent = await this.sock.sendMessage(jid, { text });
+    let sent;
+    try {
+      sent = await this.sock.sendMessage(effectiveJid, { text });
+    } catch (firstErr) {
+      const msg =
+        firstErr instanceof Error ? firstErr.message : String(firstErr);
+      const lower = msg.toLowerCase();
+      const shouldRetry =
+        lower.includes('bad-request') ||
+        lower.includes('bad mac') ||
+        lower.includes('messagecountererror') ||
+        lower.includes('no sessions') ||
+        lower.includes('session');
+
+      if (!shouldRetry || !this.sock || this.status !== 'CONNECTED') {
+        console.error(
+          `[WA][${this.userId}] Falha ao enviar mensagem para ${effectiveJid} (original: ${jid}):`,
+          msg
+        );
+        throw firstErr;
+      }
+
+      const purged = this.purgeContactSignalSession(effectiveJid);
+      console.warn(
+        `[WA][${this.userId}] Erro "${msg}" ao enviar para ${effectiveJid}. Limpas ${purged} chave(s) Signal do contato — tentando reenviar...`
+      );
+      await sleep(350);
+      try {
+        sent = await this.sock.sendMessage(effectiveJid, { text });
+      } catch (secondErr) {
+        console.error(
+          `[WA][${this.userId}] Falha definitiva no reenvio para ${effectiveJid}:`,
+          secondErr instanceof Error ? secondErr.message : secondErr
+        );
+        throw secondErr;
+      }
+    }
+
     const sentId = sent?.key?.id || null;
     this.rememberSentMessage(sentId, sent?.message || { conversation: text });
     return sentId;
