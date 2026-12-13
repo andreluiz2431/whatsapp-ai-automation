@@ -171,10 +171,65 @@ async function bootstrap(): Promise<void> {
     setTimeout(() => process.exit(0), 4000).unref();
   };
 
+  const isKnownNonFatalWhatsAppError = (err: unknown): boolean => {
+    const msg =
+      err instanceof Error
+        ? err.message
+        : typeof err === 'string'
+        ? err
+        : '';
+    const stack = err instanceof Error ? err.stack || '' : '';
+    const lowerMsg = msg.toLowerCase();
+    const lowerStack = stack.toLowerCase();
+
+    if (
+      lowerStack.includes('@whiskeysockets/baileys') ||
+      lowerStack.includes('libsignal')
+    ) {
+      return true;
+    }
+    return (
+      lowerMsg.includes('bad-request') ||
+      lowerMsg.includes('timed out') ||
+      lowerMsg.includes('connection closed') ||
+      lowerMsg.includes('stream errored') ||
+      lowerMsg.includes('messagecountererror') ||
+      lowerMsg.includes('bad mac') ||
+      lowerMsg.includes('no sessions')
+    );
+  };
+
   process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
   process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
   process.on('unhandledRejection', (reason) => {
-    console.error('[Server] Promessa não tratada interceptada (mantendo servidor online):', reason);
+    if (isKnownNonFatalWhatsAppError(reason)) {
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      console.warn(
+        `[Server] Rejeição não fatal do WhatsApp/Baileys interceptada (servidor online): ${msg}`
+      );
+      return;
+    }
+    console.error(
+      '[Server] Promessa não tratada interceptada (mantendo servidor online):',
+      reason
+    );
+  });
+  process.on('uncaughtException', (err, origin) => {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EADDRINUSE' || code === 'EACCES') {
+      console.error(`[Server] Erro fatal de inicialização (${code}):`, err);
+      process.exit(1);
+    }
+    if (isKnownNonFatalWhatsAppError(err)) {
+      console.warn(
+        `[Server] Exceção não fatal do WhatsApp/Baileys interceptada (${origin}, servidor online): ${err.message}`
+      );
+      return;
+    }
+    console.error(
+      `[Server] Exceção não capturada interceptada (${origin}, mantendo servidor online):`,
+      err
+    );
   });
 }
 

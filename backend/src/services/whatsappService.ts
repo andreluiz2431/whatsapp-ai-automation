@@ -204,10 +204,48 @@ class MemoryCacheStore implements CacheStore {
     this.store.delete(key);
   }
 
+  deleteMatching(predicate: (key: string) => boolean): number {
+    let removed = 0;
+    for (const key of Array.from(this.store.keys())) {
+      if (predicate(key)) {
+        this.store.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   flushAll(): void {
     this.store.clear();
   }
 }
+
+/**
+ * Cache especial para placeholderResendCache do Baileys.
+ * No Baileys 6.7.x, sendRetryRequest() chama requestPlaceholderResend() na 1ª tentativa,
+ * o que dispara sendPeerDataOperationMessage() -> assertSessions -> Error: bad-request (400)
+ * sem try/catch e interrompe o envio do recibo Signal retry padrão.
+ * Retornar true em get() faz o Baileys pular o PDO quebrado e ir direto para o retry Signal normal.
+ */
+class DisabledPlaceholderResendCache implements CacheStore {
+  get<T>(_key: string): T | undefined {
+    return true as unknown as T;
+  }
+
+  set<T>(_key: string, _value: T): void {
+    // no-op intencional
+  }
+
+  del(_key: string): void {
+    // no-op intencional
+  }
+
+  flushAll(): void {
+    // no-op intencional
+  }
+}
+
+const disabledPlaceholderResendCache = new DisabledPlaceholderResendCache();
 
 export type AiReplyQueueStatus =
   | 'RECEIVED_QUEUED'
@@ -440,8 +478,12 @@ class UserWhatsAppSession {
   private lastOffHoursNoticeAt = new Map<string, number>();
   private msgRetryCounterCache = new MemoryCacheStore(15 * 60 * 1000, 1000);
   private userDevicesCache = new MemoryCacheStore(60 * 60 * 1000, 1000);
-  private signalKeyCache = new MemoryCacheStore(60 * 60 * 1000, 3000);
+  private signalKeyCache = new MemoryCacheStore(5 * 60 * 1000, 3000);
   private sentMessageCache = new Map<string, proto.IMessage>();
+  private decryptErrorTracker = new Map<
+    string,
+    { count: number; firstAt: number; lastRepairedAt: number }
+  >();
 
   constructor(userId: string) {
     this.userId = userId;
@@ -763,8 +805,8 @@ class UserWhatsAppSession {
         version,
         auth: {
           creds: state.creds,
-          // Usa o NodeCache nativo do Baileys (TTL curto de 5 min) para nunca reter chaves Signal obsoletas
-          keys: makeCacheableSignalKeyStore(state.keys, logger),
+          // Cache curto (5 min) que permite limpeza cirúrgica por contato quando uma chave Signal corrompe
+          keys: makeCacheableSignalKeyStore(state.keys, logger, this.signalKeyCache),
         },
         logger,
         printQRInTerminal: false,
@@ -772,10 +814,16 @@ class UserWhatsAppSession {
         markOnlineOnConnect: false,
         syncFullHistory: false,
         generateHighQualityLinkPreview: false,
+        shouldIgnoreJid: (jid) =>
+          jid === 'status@broadcast' ||
+          jid.endsWith('@broadcast') ||
+          jid.endsWith('@newsletter') ||
+          jid.endsWith('@g.us'),
         msgRetryCounterCache: this.msgRetryCounterCache,
         userDevicesCache: this.userDevicesCache,
-        maxMsgRetryCount: 5,
-        retryRequestDelayMs: 350,
+        placeholderResendCache: disabledPlaceholderResendCache,
+        maxMsgRetryCount: 3,
+        retryRequestDelayMs: 500,
         getMessage: (key) => this.lookupMessageForRetry(key),
       });
 
@@ -897,8 +945,12 @@ class UserWhatsAppSession {
       });
 
       sock.ev.on('messages.upsert', async ({ messages, type }) => {
-        if (type !== 'notify') return;
         for (const msg of messages) {
+          if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT) {
+            void this.handleDecryptFailureStub(msg);
+            continue;
+          }
+          if (type !== 'notify') continue;
           await this.handleIncomingMessage(msg);
         }
       });
@@ -1006,6 +1058,119 @@ class UserWhatsAppSession {
     }
 
     return { removedFiles };
+  }
+
+  /**
+   * Autocura cirúrgica: quando um contato/LID específico falha repetidamente na descriptografia
+   * Signal (MessageCounterError / Bad MAC / No sessions), limpa APENAS os arquivos session-<id>.*
+   * e o cache Signal daquele remetente, sem desconectar o WhatsApp nem pedir QR Code.
+   */
+  private async handleDecryptFailureStub(
+    msg: proto.IWebMessageInfo
+  ): Promise<void> {
+    try {
+      const rawJid = msg.key?.participant || msg.key?.remoteJid || '';
+      if (
+        !rawJid ||
+        rawJid === 'status@broadcast' ||
+        rawJid.endsWith('@broadcast') ||
+        rawJid.endsWith('@newsletter') ||
+        rawJid.endsWith('@g.us')
+      ) {
+        return;
+      }
+
+      const reason = String(msg.messageStubParameters?.[0] || '');
+      const lowerReason = reason.toLowerCase();
+      const isSignalCorruption =
+        lowerReason.includes('messagecountererror') ||
+        lowerReason.includes('bad mac') ||
+        lowerReason.includes('no matching sessions') ||
+        lowerReason.includes('no sessions') ||
+        lowerReason.includes('invalid prekey') ||
+        lowerReason.includes('failed to decrypt') ||
+        lowerReason.includes('key used already');
+
+      if (!isSignalCorruption) return;
+
+      const senderId = rawJid.split('@')[0]?.split(':')[0]?.trim();
+      if (!senderId || !/^\d{5,}$/.test(senderId)) return;
+
+      const now = Date.now();
+      const windowMs = 5 * 60 * 1000;
+      const cooldownMs = 15 * 60 * 1000;
+
+      const prev = this.decryptErrorTracker.get(senderId);
+      const entry =
+        prev && now - prev.firstAt <= windowMs
+          ? { ...prev, count: prev.count + 1 }
+          : {
+              count: 1,
+              firstAt: now,
+              lastRepairedAt: prev?.lastRepairedAt || 0,
+            };
+
+      this.decryptErrorTracker.set(senderId, entry);
+
+      // Mantém o mapa enxuto
+      if (this.decryptErrorTracker.size > 300) {
+        for (const [k, v] of this.decryptErrorTracker.entries()) {
+          if (now - v.firstAt > cooldownMs && now - v.lastRepairedAt > cooldownMs) {
+            this.decryptErrorTracker.delete(k);
+          }
+        }
+      }
+
+      if (entry.count < 3) return;
+      if (entry.lastRepairedAt && now - entry.lastRepairedAt < cooldownMs) {
+        return;
+      }
+
+      entry.count = 0;
+      entry.firstAt = now;
+      entry.lastRepairedAt = now;
+      this.decryptErrorTracker.set(senderId, entry);
+
+      let removedFiles = 0;
+      if (fs.existsSync(this.sessionPath)) {
+        const files = fs.readdirSync(this.sessionPath);
+        const prefix = `session-${senderId}.`;
+        const exactFile = `session-${senderId}.json`;
+        for (const file of files) {
+          if (file.startsWith(prefix) || file === exactFile) {
+            try {
+              fs.rmSync(path.join(this.sessionPath, file), { force: true });
+              removedFiles++;
+            } catch {
+              // ignora falha individual
+            }
+          }
+        }
+      }
+
+      const removedCache = this.signalKeyCache.deleteMatching(
+        (key) =>
+          key === `session.${senderId}` ||
+          key.startsWith(`session.${senderId}.`)
+      );
+
+      if (removedFiles > 0 || removedCache > 0) {
+        console.warn(
+          `[WA][${this.userId}] Autocura Signal executada para ${senderId} (${removedFiles} arquivo(s) e ${removedCache} chave(s) em cache removidos após ${reason || 'erro de descriptografia'}).`
+        );
+        await logActivity(
+          this.userId,
+          'WHATSAPP',
+          `Autocura de criptografia Signal executada para o contato ${senderId} (${removedFiles} sessão(ões) dessincronizada(s) renovada(s) automaticamente sem desconectar).`,
+          'WARN'
+        );
+      }
+    } catch (err) {
+      console.warn(
+        `[WA][${this.userId}] Falha na autocura de sessão Signal:`,
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 
   private async clearSessionFiles(): Promise<void> {
