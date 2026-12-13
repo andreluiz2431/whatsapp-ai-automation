@@ -384,7 +384,11 @@ calendarRouter.get('/oauth/url', async (req, res) => {
   try {
     const userId = req.user!.id;
     const redirectUri = buildCalendarRedirectUri(req);
-    const authUrl = await buildGoogleCalendarAuthUrl(userId, redirectUri);
+    const authUrl = await buildGoogleCalendarAuthUrl(
+      userId,
+      redirectUri,
+      req.user!.email
+    );
     res.json({ authUrl, redirectUri });
   } catch (err) {
     res.status(400).json({

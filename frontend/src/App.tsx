@@ -439,6 +439,8 @@ export default function App() {
         )}
         {activeTab === 'calendar' && canUseCalendar && !isTeamAgent && (
           <CalendarPage
+            userEmail={user.email}
+            isAdmin={Boolean(user.isOwner || user.role === 'ADMIN')}
             onOpenConversation={(convId) => {
               setFocusConversationId(convId);
               setActiveTab('conversations');

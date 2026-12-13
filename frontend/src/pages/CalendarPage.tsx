@@ -35,6 +35,8 @@ import {
 } from '../types';
 
 interface Props {
+  userEmail?: string;
+  isAdmin?: boolean;
   onOpenConversation: (conversationId: string) => void;
   onPendingCountChange?: (count: number) => void;
   oauthNotice?: { ok: boolean; message: string } | null;
@@ -89,6 +91,8 @@ function formatReminderLabel(min: number): string {
 }
 
 export function CalendarPage({
+  userEmail,
+  isAdmin = false,
   onOpenConversation,
   onPendingCountChange,
   oauthNotice,
@@ -1301,8 +1305,10 @@ export function CalendarPage({
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-400">
                   {cfg?.isConnected
-                    ? `Conectado como ${cfg.googleEmail || 'sua conta Google'} com renovação automática 24/7.`
-                    : 'Autorize acesso à sua Agenda do Google para consultar horários livres e criar eventos com lembretes.'}
+                    ? `Conectado como ${cfg.googleEmail || userEmail || 'sua conta Google'} com renovação automática 24/7.`
+                    : userEmail
+                      ? `Autorize em 1 clique usando sua conta Google (${userEmail}) para consultar horários livres e criar eventos com lembretes.`
+                      : 'Autorize acesso à sua Agenda do Google para consultar horários livres e criar eventos com lembretes.'}
                 </p>
               </div>
 
@@ -1350,22 +1356,77 @@ export function CalendarPage({
               </div>
             </div>
 
-            {/* URI de Redirecionamento + Credenciais OAuth */}
-            <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs">
-              <div>
-                <p className="font-semibold text-slate-200">
-                  Passo rápido no Google Cloud Console (APIs e Serviços → Credenciais OAuth 2.0):
+            {/* Status OAuth em 1 clique + Opções Avançadas recolhíveis */}
+            {cfg?.hasServerOAuth ? (
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-3 text-xs text-emerald-300">
+                ✓ Conexão em 1 clique ativa pelo servidor. Ao clicar em{' '}
+                <strong>
+                  {cfg.isConnected ? 'Reconectar Conta' : 'Conectar Google Agenda'}
+                </strong>
+                , o Google solicitará permissão diretamente para{' '}
+                <strong className="font-mono">{userEmail || 'sua conta logada'}</strong>{' '}
+                sem precisar preencher Client ID ou Client Secret.
+              </div>
+            ) : (
+              <div className="space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs">
+                <p className="font-semibold text-amber-300">
+                  {isAdmin
+                    ? 'Ative a conexão em 1 clique para todos os usuários (configuração única no servidor):'
+                    : 'A conexão rápida com o Google Agenda ainda está sendo finalizada pelo Administrador do sistema.'}
                 </p>
-                <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[11px] text-slate-400">
-                  <li>
-                    Ative a <strong>Google Calendar API</strong> no seu projeto do Google Cloud.
-                  </li>
-                  <li>
-                    Em <strong>URIs de redirecionamento autorizados</strong> do seu ID do Cliente OAuth, adicione exatamente esta URL:
-                  </li>
-                </ol>
+                {isAdmin && (
+                  <>
+                    <ol className="list-decimal space-y-1 pl-4 text-[11px] text-slate-300">
+                      <li>
+                        No mesmo projeto do Google Cloud Console do seu <code>GOOGLE_CLIENT_ID</code>, ative a <strong>Google Calendar API</strong>.
+                      </li>
+                      <li>
+                        Adicione esta URL em <strong>URIs de redirecionamento autorizados</strong> do seu Cliente OAuth:
+                      </li>
+                    </ol>
+                    {cfg?.redirectUri && (
+                      <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2">
+                        <code className="min-w-0 flex-1 truncate text-[11px] text-emerald-300">
+                          {cfg.redirectUri}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(cfg.redirectUri);
+                            setCopiedUri(true);
+                            setTimeout(() => setCopiedUri(false), 2000);
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+                        >
+                          {copiedUri ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-400" />
+                              Copiado
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              Copiar
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-300">
+                      3. Adicione a variável <code>GOOGLE_CLIENT_SECRET</code> nas Variables do Railway — depois disso, nenhum usuário precisará digitar chaves!
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
+
+            <details className="rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-xs">
+              <summary className="cursor-pointer select-none font-semibold text-slate-300 hover:text-white">
+                Configuração avançada: usar credenciais OAuth próprias (opcional)
+              </summary>
+              <div className="mt-3 space-y-3 border-t border-slate-800 pt-3">
                 {cfg?.redirectUri && (
-                  <div className="mt-2 flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2">
+                  <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2">
                     <code className="min-w-0 flex-1 truncate text-[11px] text-emerald-300">
                       {cfg.redirectUri}
                     </code>
@@ -1392,47 +1453,37 @@ export function CalendarPage({
                     </button>
                   </div>
                 )}
-              </div>
 
-              {cfg?.hasServerOAuth ? (
-                <p className="text-[11px] text-emerald-300">
-                  ✓ Credenciais OAuth globais já configuradas no servidor. Basta clicar em &quot;Conectar Google Agenda&quot; acima (ou informe credenciais próprias abaixo se quiser substituir).
-                </p>
-              ) : (
-                <p className="text-[11px] text-amber-300">
-                  Informe abaixo o <strong>Google Client ID</strong> (opcional se já configurado no servidor) e o <strong>Google Client Secret</strong> do seu app OAuth, ou configure <code>GOOGLE_CLIENT_SECRET</code> nas variáveis do Railway.
-                </p>
-              )}
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-400">
-                    Google Client ID {cfg?.hasServerOAuth ? '(opcional — herda servidor)' : ''}
-                  </label>
-                  <input
-                    value={cfgClientId}
-                    onChange={(e) => setCfgClientId(e.target.value)}
-                    placeholder="xxxxx.apps.googleusercontent.com"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-400">
-                    Google Client Secret{' '}
-                    {cfg?.hasUserClientSecret ? '(salvo • digite apenas para trocar)' : ''}
-                  </label>
-                  <input
-                    type="password"
-                    value={cfgClientSecret}
-                    onChange={(e) => setCfgClientSecret(e.target.value)}
-                    placeholder={
-                      cfg?.hasUserClientSecret ? '••••••••••••••••' : 'GOCSPX-...'
-                    }
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                  />
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                      Google Client ID (opcional — herda servidor)
+                    </label>
+                    <input
+                      value={cfgClientId}
+                      onChange={(e) => setCfgClientId(e.target.value)}
+                      placeholder="xxxxx.apps.googleusercontent.com"
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                      Google Client Secret{' '}
+                      {cfg?.hasUserClientSecret ? '(salvo • digite apenas para trocar)' : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={cfgClientSecret}
+                      onChange={(e) => setCfgClientSecret(e.target.value)}
+                      placeholder={
+                        cfg?.hasUserClientSecret ? '••••••••••••••••' : 'GOCSPX-...'
+                      }
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
+            </details>
           </div>
 
           {/* Comportamento do Assistente + Agenda Destino + Lembretes */}

@@ -171,13 +171,14 @@ export function verifyOAuthState(
 
 export async function buildGoogleCalendarAuthUrl(
   userId: string,
-  redirectUri: string
+  redirectUri: string,
+  loginHint?: string
 ): Promise<string> {
   const cfg = await getOrCreateCalendarConfig(userId);
   const creds = resolveOAuthCredentials(cfg);
   if (!creds.clientId || !creds.clientSecret) {
     throw new Error(
-      'Credenciais OAuth do Google incompletas. Informe o Google Client ID e o Google Client Secret nas configurações da Agenda (ou configure GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET no servidor).'
+      'Credenciais OAuth do Google incompletas. Configure GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET no servidor (Railway) para liberar conexão em 1 clique para todas as contas.'
     );
   }
 
@@ -191,6 +192,7 @@ export async function buildGoogleCalendarAuthUrl(
     prompt: 'consent',
     include_granted_scopes: 'true',
     state,
+    ...(loginHint && loginHint.includes('@') ? { login_hint: loginHint.trim() } : {}),
   });
 
   return `${GOOGLE_OAUTH_AUTH_URL}?${params.toString()}`;
