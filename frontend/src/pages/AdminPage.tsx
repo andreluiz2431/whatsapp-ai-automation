@@ -1,8 +1,13 @@
 import {
+  AlertTriangle,
   Ban,
   Building2,
   Calendar,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   Cpu,
   Edit3,
   Eye,
@@ -20,14 +25,17 @@ import {
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   Trash2,
   Users,
   Wifi,
   X,
 } from 'lucide-react';
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import {
+  AdminErrorLogItem,
+  AdminErrorLogsResponse,
   AdminOverviewResponse,
   AdminSystemConfig,
   AdminUserRecord,
@@ -128,6 +136,37 @@ function addDaysIsoDate(days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+const LOG_CATEGORY_LABELS: Record<
+  'WHATSAPP' | 'AI' | 'CAMPAIGN' | 'SYSTEM',
+  string
+> = {
+  WHATSAPP: 'WhatsApp / Mensagens',
+  AI: 'IA',
+  CAMPAIGN: 'Campanhas',
+  SYSTEM: 'Sistema / Acessos',
+};
+
+function formatLogTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function formatLogMetadata(raw: string | null): string | null {
+  if (!raw) return null;
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
 export function AdminPage({ currentUser }: Props) {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -184,6 +223,24 @@ export function AdminPage({ currentUser }: Props) {
   });
   const [savingEdit, setSavingEdit] = useState(false);
 
+  // Bloco expansível: Monitor global de Erros e Avisos (todos os usuários)
+  const [showErrorLogsPanel, setShowErrorLogsPanel] = useState(false);
+  const [errorLogsData, setErrorLogsData] =
+    useState<AdminErrorLogsResponse | null>(null);
+  const [loadingErrorLogs, setLoadingErrorLogs] = useState(false);
+  const [errorLogsErr, setErrorLogsErr] = useState<string | null>(null);
+  const [logLevelFilter, setLogLevelFilter] = useState<'ALL' | 'ERROR' | 'WARN'>(
+    'ALL'
+  );
+  const [logCategoryFilter, setLogCategoryFilter] = useState<
+    'ALL' | 'WHATSAPP' | 'AI' | 'CAMPAIGN' | 'SYSTEM'
+  >('ALL');
+  const [logUserFilter, setLogUserFilter] = useState<string>('ALL');
+  const [logSearch, setLogSearch] = useState('');
+  const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
+  const [copiedReport, setCopiedReport] = useState(false);
+  const [cleaningLogs, setCleaningLogs] = useState(false);
+
   const loadOverview = async () => {
     setLoading(true);
     setError(null);
@@ -202,9 +259,116 @@ export function AdminPage({ currentUser }: Props) {
     }
   };
 
+  const loadErrorLogs = useCallback(async () => {
+    setLoadingErrorLogs(true);
+    setErrorLogsErr(null);
+    try {
+      const params = new URLSearchParams();
+      if (logLevelFilter !== 'ALL') params.set('level', logLevelFilter);
+      if (logCategoryFilter !== 'ALL') params.set('category', logCategoryFilter);
+      if (logUserFilter !== 'ALL') params.set('userId', logUserFilter);
+      if (logSearch.trim()) params.set('search', logSearch.trim());
+      params.set('limit', '150');
+      const res = await api.get<AdminErrorLogsResponse>(
+        `/admin/error-logs?${params.toString()}`
+      );
+      setErrorLogsData(res);
+    } catch (err) {
+      setErrorLogsErr(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao carregar logs de erros e avisos.'
+      );
+    } finally {
+      setLoadingErrorLogs(false);
+    }
+  }, [logLevelFilter, logCategoryFilter, logUserFilter, logSearch]);
+
   useEffect(() => {
     void loadOverview();
   }, []);
+
+  useEffect(() => {
+    const delay = logSearch.trim() ? 300 : 0;
+    const timer = window.setTimeout(() => {
+      void loadErrorLogs();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [loadErrorLogs, logSearch]);
+
+  const copySingleLog = async (log: AdminErrorLogItem) => {
+    const prettyMeta = formatLogMetadata(log.metadata);
+    const text = [
+      `[${log.level}] [${log.category}] ${formatLogTimestamp(log.createdAt)}`,
+      `Usuário: ${log.userName} (${log.userEmail || log.userId})`,
+      `Mensagem: ${log.message}`,
+      ...(prettyMeta ? [`Detalhes técnicos:\n${prettyMeta}`] : []),
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLogId(log.id);
+      window.setTimeout(() => {
+        setCopiedLogId((prev) => (prev === log.id ? null : prev));
+      }, 2000);
+    } catch {
+      alert('Não foi possível copiar para a área de transferência.');
+    }
+  };
+
+  const copyFilteredReport = async () => {
+    const logs = errorLogsData?.logs || [];
+    if (logs.length === 0) return;
+    const header = [
+      `=== Relatório de Erros & Avisos — ZapFlow AI ===`,
+      `Gerado em: ${new Date().toLocaleString('pt-BR')}`,
+      `Filtros: nível=${logLevelFilter} | categoria=${logCategoryFilter} | usuário=${logUserFilter}${logSearch.trim() ? ` | busca="${logSearch.trim()}"` : ''}`,
+      `Registros incluídos: ${logs.length}`,
+      `================================================`,
+      '',
+    ].join('\n');
+
+    const body = logs
+      .slice(0, 60)
+      .map((l, idx) => {
+        const meta = l.metadata ? `\n  Detalhes: ${l.metadata}` : '';
+        return `${idx + 1}. [${l.level}][${l.category}] ${formatLogTimestamp(l.createdAt)} — ${l.userName} (${l.userEmail || l.userId})\n  ${l.message}${meta}`;
+      })
+      .join('\n\n');
+
+    try {
+      await navigator.clipboard.writeText(`${header}${body}`);
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 2500);
+    } catch {
+      alert('Não foi possível copiar o relatório.');
+    }
+  };
+
+  const handleCleanupOldLogs = async () => {
+    if (
+      !confirm(
+        'Limpar todos os logs de ERRO e AVISO com mais de 7 dias de todos os usuários?'
+      )
+    ) {
+      return;
+    }
+    setCleaningLogs(true);
+    try {
+      const res = await api.del<{ ok: boolean; deletedCount: number }>(
+        '/admin/error-logs?olderThanDays=7'
+      );
+      alert(
+        res.deletedCount > 0
+          ? `${res.deletedCount} registro(s) com mais de 7 dias removidos.`
+          : 'Nenhum registro com mais de 7 dias para remover.'
+      );
+      await loadErrorLogs();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Erro ao limpar logs antigos.');
+    } finally {
+      setCleaningLogs(false);
+    }
+  };
 
   const handleSavePolicy = async (e: FormEvent) => {
     e.preventDefault();
@@ -424,7 +588,10 @@ export function AdminPage({ currentUser }: Props) {
           </button>
           <button
             type="button"
-            onClick={() => void loadOverview()}
+            onClick={() => {
+              void loadOverview();
+              void loadErrorLogs();
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -631,6 +798,329 @@ export function AdminPage({ currentUser }: Props) {
           </div>
         </form>
       )}
+
+      {/* Bloco Expansível: Monitor Global de Erros & Avisos (Todos os Usuários) */}
+      <div
+        className={`overflow-hidden rounded-2xl border bg-slate-900/70 transition ${
+          (errorLogsData?.summary.errors24h ?? 0) > 0
+            ? 'border-rose-500/35'
+            : (errorLogsData?.summary.warnings24h ?? 0) > 0
+              ? 'border-amber-500/35'
+              : 'border-slate-800'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setShowErrorLogsPanel((v) => !v)}
+          aria-expanded={showErrorLogsPanel}
+          className="flex w-full flex-col gap-3 px-5 py-4 text-left transition hover:bg-slate-800/40 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <div
+              className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
+                (errorLogsData?.summary.errors24h ?? 0) > 0
+                  ? 'border-rose-500/30 bg-rose-500/15 text-rose-400'
+                  : (errorLogsData?.summary.warnings24h ?? 0) > 0
+                    ? 'border-amber-500/30 bg-amber-500/15 text-amber-400'
+                    : 'border-slate-700 bg-slate-800/80 text-slate-300'
+              }`}
+            >
+              <AlertTriangle className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-white">
+                  Monitor de Erros &amp; Avisos (Todos os Usuários)
+                </h3>
+                <span className="rounded-md border border-slate-700 bg-slate-950/70 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  Somente ERROR &amp; WARN
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Falhas em envio/recebimento de mensagens, IA, campanhas e acessos bloqueados para diagnóstico e correção.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                (errorLogsData?.summary.errors24h ?? 0) > 0
+                  ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
+                  : 'bg-slate-800/80 text-slate-400'
+              }`}
+            >
+              {errorLogsData?.summary.errors24h ?? 0} erro(s) 24h
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                (errorLogsData?.summary.warnings24h ?? 0) > 0
+                  ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                  : 'bg-slate-800/80 text-slate-400'
+              }`}
+            >
+              {errorLogsData?.summary.warnings24h ?? 0} aviso(s) 24h
+            </span>
+            {(errorLogsData?.summary.affectedUsers24h ?? 0) > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-300">
+                {errorLogsData?.summary.affectedUsers24h} conta(s)
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950/70 px-2.5 py-1 text-xs font-semibold text-slate-200">
+              {showErrorLogsPanel ? (
+                <>
+                  Recolher
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </>
+              ) : (
+                <>
+                  Expandir
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </>
+              )}
+            </span>
+          </div>
+        </button>
+
+        {showErrorLogsPanel && (
+          <div className="space-y-4 border-t border-slate-800/90 p-5">
+            {/* Barra de resumo histórico + ações rápidas */}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                <Terminal className="h-3.5 w-3.5 text-slate-500" />
+                <span>
+                  Histórico total:{' '}
+                  <strong className="text-rose-300">
+                    {errorLogsData?.summary.totalErrors ?? 0} erro(s)
+                  </strong>{' '}
+                  •{' '}
+                  <strong className="text-amber-300">
+                    {errorLogsData?.summary.totalWarnings ?? 0} aviso(s)
+                  </strong>
+                  {errorLogsData && (
+                    <> • exibindo {errorLogsData.logs.length} registro(s)</>
+                  )}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadErrorLogs()}
+                  disabled={loadingErrorLogs}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${loadingErrorLogs ? 'animate-spin' : ''}`}
+                  />
+                  Atualizar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copyFilteredReport()}
+                  disabled={!errorLogsData || errorLogsData.logs.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
+                >
+                  {copiedReport ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      Relatório copiado!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Copiar relatório
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCleanupOldLogs()}
+                  disabled={cleaningLogs}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {cleaningLogs ? 'Limpando...' : 'Limpar > 7 dias'}
+                </button>
+              </div>
+            </div>
+
+            {/* Filtros de nível, categoria, usuário e busca livre */}
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              <select
+                value={logLevelFilter}
+                onChange={(e) =>
+                  setLogLevelFilter(e.target.value as 'ALL' | 'ERROR' | 'WARN')
+                }
+                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+              >
+                <option value="ALL">Nível: Erros + Avisos</option>
+                <option value="ERROR">Somente Erros (ERROR)</option>
+                <option value="WARN">Somente Avisos (WARN)</option>
+              </select>
+
+              <select
+                value={logCategoryFilter}
+                onChange={(e) =>
+                  setLogCategoryFilter(
+                    e.target.value as
+                      | 'ALL'
+                      | 'WHATSAPP'
+                      | 'AI'
+                      | 'CAMPAIGN'
+                      | 'SYSTEM'
+                  )
+                }
+                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+              >
+                <option value="ALL">Categoria: Todas</option>
+                <option value="WHATSAPP">WhatsApp / Mensagens</option>
+                <option value="AI">IA (Modelos / Respostas)</option>
+                <option value="CAMPAIGN">Campanhas &amp; Disparos</option>
+                <option value="SYSTEM">Sistema &amp; Acessos</option>
+              </select>
+
+              <select
+                value={logUserFilter}
+                onChange={(e) => setLogUserFilter(e.target.value)}
+                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+              >
+                <option value="ALL">Usuário: Todos ({users.length})</option>
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} ({u.email})
+                  </option>
+                ))}
+              </select>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                <input
+                  value={logSearch}
+                  onChange={(e) => setLogSearch(e.target.value)}
+                  placeholder="Buscar erro, telefone, e-mail..."
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2 pl-8 pr-8 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+                {logSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLogSearch('')}
+                    className="absolute right-2.5 top-2 text-slate-500 hover:text-white"
+                    title="Limpar busca"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {errorLogsErr && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                {errorLogsErr}
+              </div>
+            )}
+
+            {/* Lista de registros detalhados */}
+            <div className="max-h-[460px] divide-y divide-slate-800/80 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/60">
+              {loadingErrorLogs && !errorLogsData ? (
+                <div className="p-6 text-center text-xs text-slate-400">
+                  Carregando logs de erros e avisos...
+                </div>
+              ) : (errorLogsData?.logs.length ?? 0) === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-1.5 p-8 text-center">
+                  <CheckCircle2 className="h-6 w-6 text-emerald-400" />
+                  <p className="text-xs font-semibold text-slate-200">
+                    Nenhum erro ou aviso encontrado com os filtros atuais.
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    A plataforma está operando sem ocorrências registradas para este recorte.
+                  </p>
+                </div>
+              ) : (
+                errorLogsData!.logs.map((log) => {
+                  const prettyMeta = formatLogMetadata(log.metadata);
+                  const isError = log.level === 'ERROR';
+                  return (
+                    <div
+                      key={log.id}
+                      className="space-y-1.5 p-3.5 transition hover:bg-slate-900/60"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold tracking-wide ${
+                              isError
+                                ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
+                                : 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                            }`}
+                          >
+                            {log.level}
+                          </span>
+                          <span className="inline-flex items-center rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
+                            {LOG_CATEGORY_LABELS[log.category] || log.category}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setLogUserFilter(log.userId)}
+                            title="Filtrar logs deste usuário"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-emerald-300 transition hover:border-emerald-500/40 hover:bg-emerald-500/10"
+                          >
+                            <span>{log.userName}</span>
+                            {log.userEmail && (
+                              <span className="text-slate-400">
+                                • {log.userEmail}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {formatLogTimestamp(log.createdAt)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void copySingleLog(log)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:bg-slate-800 hover:text-white"
+                            title="Copiar detalhes deste log para diagnóstico"
+                          >
+                            {copiedLogId === log.id ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-400" />
+                                Copiado
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                Copiar
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-200">
+                        {log.message}
+                      </p>
+
+                      {prettyMeta && (
+                        <details className="pt-0.5">
+                          <summary className="cursor-pointer select-none text-[11px] font-medium text-slate-400 hover:text-slate-200">
+                            Ver detalhes técnicos (metadata)
+                          </summary>
+                          <pre className="mt-1.5 max-h-48 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] leading-relaxed text-slate-300">
+                            {prettyMeta}
+                          </pre>
+                        </details>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Filtros + Busca */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

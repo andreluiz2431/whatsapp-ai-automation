@@ -176,6 +176,13 @@ authRouter.post('/login', async (req, res) => {
     }
     const blockReason = getUserAccessBlockReason(formatted);
     if (blockReason) {
+      await logActivity(
+        formatted.workspaceOwnerId || dbUser.id,
+        'SYSTEM',
+        `Tentativa de login bloqueada para ${dbUser.email}: ${blockReason}`,
+        'WARN',
+        { route: 'POST /api/auth/login', email: dbUser.email }
+      ).catch(() => {});
       res.status(403).json({ error: blockReason });
       return;
     }
@@ -286,6 +293,13 @@ authRouter.post('/google', async (req, res) => {
       const preCheck = await resolveAuthUserById(user.id);
       const blockReason = preCheck ? getUserAccessBlockReason(preCheck) : null;
       if (blockReason) {
+        await logActivity(
+          preCheck?.workspaceOwnerId || user.id,
+          'SYSTEM',
+          `Tentativa de login Google bloqueada para ${user.email}: ${blockReason}`,
+          'WARN',
+          { route: 'POST /api/auth/google', email: user.email }
+        ).catch(() => {});
         res.status(403).json({ error: blockReason });
         return;
       }
@@ -317,6 +331,13 @@ authRouter.post('/google', async (req, res) => {
     }
     const blockReason = getUserAccessBlockReason(formatted);
     if (blockReason) {
+      await logActivity(
+        formatted.workspaceOwnerId || user.id,
+        'SYSTEM',
+        `Tentativa de login Google bloqueada para ${user.email}: ${blockReason}`,
+        'WARN',
+        { route: 'POST /api/auth/google', email: user.email }
+      ).catch(() => {});
       res.status(403).json({ error: blockReason });
       return;
     }

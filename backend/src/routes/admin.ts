@@ -599,3 +599,148 @@ adminRouter.put('/system-config', async (req, res) => {
     });
   }
 });
+
+/**
+ * Monitor global de logs detalhados (somente ERROR e WARN) de todos os usuários
+ * para o Administrador diagnosticar falhas de mensagens, IA, campanhas e acessos.
+ */
+adminRouter.get('/error-logs', async (req, res) => {
+  try {
+    const rawLevel = String(req.query.level || 'ALL').trim().toUpperCase();
+    const rawCategory = String(req.query.category || 'ALL').trim().toUpperCase();
+    const rawUserId = String(req.query.userId || 'ALL').trim();
+    const rawSearch = String(req.query.search || '').trim();
+    const limit = Math.max(20, Math.min(400, Number(req.query.limit || 150) || 150));
+
+    const levels =
+      rawLevel === 'ERROR'
+        ? ['ERROR']
+        : rawLevel === 'WARN'
+          ? ['WARN']
+          : ['ERROR', 'WARN'];
+
+    const validCategories = new Set(['WHATSAPP', 'AI', 'CAMPAIGN', 'SYSTEM']);
+    const categoryFilter = validCategories.has(rawCategory)
+      ? rawCategory
+      : undefined;
+    const userIdFilter =
+      rawUserId && rawUserId !== 'ALL' ? rawUserId : undefined;
+
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    const whereClause: Record<string, unknown> = {
+      level: { in: levels },
+      ...(categoryFilter ? { category: categoryFilter } : {}),
+      ...(userIdFilter ? { userId: userIdFilter } : {}),
+    };
+
+    const [
+      rawLogs,
+      totalErrors,
+      totalWarnings,
+      errors24h,
+      warnings24h,
+      affectedUsersRows,
+    ] = await Promise.all([
+      prisma.activityLog.findMany({
+        where: whereClause,
+        orderBy: { createdAt: 'desc' },
+        take: rawSearch ? Math.min(400, limit * 2) : limit,
+        include: {
+          user: {
+            select: { id: true, name: true, email: true },
+          },
+        },
+      }),
+      prisma.activityLog.count({ where: { level: 'ERROR' } }),
+      prisma.activityLog.count({ where: { level: 'WARN' } }),
+      prisma.activityLog.count({
+        where: { level: 'ERROR', createdAt: { gte: since24h } },
+      }),
+      prisma.activityLog.count({
+        where: { level: 'WARN', createdAt: { gte: since24h } },
+      }),
+      prisma.activityLog.findMany({
+        where: {
+          level: { in: ['ERROR', 'WARN'] },
+          createdAt: { gte: since24h },
+        },
+        distinct: ['userId'],
+        select: { userId: true },
+      }),
+    ]);
+
+    const lowerSearch = rawSearch.toLowerCase();
+    const filtered = lowerSearch
+      ? rawLogs
+          .filter((l) => {
+            const hay = [
+              l.message,
+              l.metadata || '',
+              l.category,
+              l.level,
+              l.user?.name || '',
+              l.user?.email || '',
+            ]
+              .join(' ')
+              .toLowerCase();
+            return hay.includes(lowerSearch);
+          })
+          .slice(0, limit)
+      : rawLogs.slice(0, limit);
+
+    res.json({
+      summary: {
+        totalErrors,
+        totalWarnings,
+        errors24h,
+        warnings24h,
+        affectedUsers24h: affectedUsersRows.length,
+      },
+      logs: filtered.map((l) => ({
+        id: l.id,
+        userId: l.userId,
+        userName: l.user?.name || 'Usuário',
+        userEmail: l.user?.email || '',
+        level: l.level as 'WARN' | 'ERROR',
+        category: l.category as 'WHATSAPP' | 'AI' | 'CAMPAIGN' | 'SYSTEM',
+        message: l.message,
+        metadata: l.metadata || null,
+        createdAt: l.createdAt.toISOString(),
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao consultar logs globais de erros e avisos.',
+    });
+  }
+});
+
+adminRouter.delete('/error-logs', async (req, res) => {
+  try {
+    const olderThanDays = Number(req.query.olderThanDays || 7);
+    const cutoff =
+      olderThanDays > 0
+        ? new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000)
+        : null;
+
+    const deleted = await prisma.activityLog.deleteMany({
+      where: {
+        level: { in: ['ERROR', 'WARN'] },
+        ...(cutoff ? { createdAt: { lt: cutoff } } : {}),
+      },
+    });
+
+    res.json({ ok: true, deletedCount: deleted.count });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao limpar logs antigos de erros e avisos.',
+    });
+  }
+});

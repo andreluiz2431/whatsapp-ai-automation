@@ -151,12 +151,22 @@ conversationsRouter.post('/start', rejectTeamAgent, async (req, res) => {
     emitUserEvent(userId, 'conversation:updated', conversation);
     res.status(201).json(conversation);
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
     console.error(
       `[Conversations][POST /start] Erro ao iniciar conversa (${req.user?.id}):`,
-      err instanceof Error ? err.message : err
+      errMsg
     );
+    if (req.user) {
+      await logActivity(
+        getWorkspaceUserId(req),
+        'WHATSAPP',
+        `Falha ao iniciar conversa/enviar mensagem (${req.body?.phone || 'número não informado'}): ${errMsg}`,
+        'ERROR',
+        { route: 'POST /api/conversations/start', actor: req.user.email }
+      ).catch(() => {});
+    }
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Erro ao iniciar conversa.',
+      error: errMsg || 'Erro ao iniciar conversa.',
     });
   }
 });
@@ -723,12 +733,26 @@ conversationsRouter.post('/:id/send', async (req, res) => {
       });
     res.json(result);
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
     console.error(
       `[Conversations][POST /:id/send] Erro ao enviar mensagem (${req.params.id}):`,
-      err instanceof Error ? err.message : err
+      errMsg
     );
+    if (req.user) {
+      await logActivity(
+        getWorkspaceUserId(req),
+        'WHATSAPP',
+        `Falha ao enviar mensagem manual na conversa ${req.params.id}: ${errMsg}`,
+        'ERROR',
+        {
+          route: 'POST /api/conversations/:id/send',
+          conversationId: req.params.id,
+          actor: req.user.email,
+        }
+      ).catch(() => {});
+    }
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Erro ao enviar mensagem.',
+      error: errMsg || 'Erro ao enviar mensagem.',
     });
   }
 });

@@ -683,3 +683,26 @@ export interface PipelineBoardResponse {
   funnel: PipelineFunnelItem;
   cards: PipelineCardItem[];
 }
+
+export interface AdminErrorLogItem {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  level: 'WARN' | 'ERROR';
+  category: 'WHATSAPP' | 'AI' | 'CAMPAIGN' | 'SYSTEM';
+  message: string;
+  metadata: string | null;
+  createdAt: string;
+}
+
+export interface AdminErrorLogsResponse {
+  summary: {
+    totalErrors: number;
+    totalWarnings: number;
+    errors24h: number;
+    warnings24h: number;
+    affectedUsers24h: number;
+  };
+  logs: AdminErrorLogItem[];
+}
