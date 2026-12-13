@@ -220,33 +220,6 @@ class MemoryCacheStore implements CacheStore {
   }
 }
 
-/**
- * Cache especial para placeholderResendCache do Baileys.
- * No Baileys 6.7.x, sendRetryRequest() chama requestPlaceholderResend() na 1ª tentativa,
- * o que dispara sendPeerDataOperationMessage() -> assertSessions -> Error: bad-request (400)
- * sem try/catch e interrompe o envio do recibo Signal retry padrão.
- * Retornar true em get() faz o Baileys pular o PDO quebrado e ir direto para o retry Signal normal.
- */
-class DisabledPlaceholderResendCache implements CacheStore {
-  get<T>(_key: string): T | undefined {
-    return true as unknown as T;
-  }
-
-  set<T>(_key: string, _value: T): void {
-    // no-op intencional
-  }
-
-  del(_key: string): void {
-    // no-op intencional
-  }
-
-  flushAll(): void {
-    // no-op intencional
-  }
-}
-
-const disabledPlaceholderResendCache = new DisabledPlaceholderResendCache();
-
 export type AiReplyQueueStatus =
   | 'RECEIVED_QUEUED'
   | 'PROCESSING'
@@ -805,8 +778,8 @@ class UserWhatsAppSession {
         version,
         auth: {
           creds: state.creds,
-          // Cache curto (5 min) que permite limpeza cirúrgica por contato quando uma chave Signal corrompe
-          keys: makeCacheableSignalKeyStore(state.keys, logger, this.signalKeyCache),
+          // Usa o NodeCache nativo do Baileys (TTL curto de 5 min) para nunca reter chaves Signal obsoletas
+          keys: makeCacheableSignalKeyStore(state.keys, logger),
         },
         logger,
         printQRInTerminal: false,
@@ -814,16 +787,10 @@ class UserWhatsAppSession {
         markOnlineOnConnect: false,
         syncFullHistory: false,
         generateHighQualityLinkPreview: false,
-        shouldIgnoreJid: (jid) =>
-          jid === 'status@broadcast' ||
-          jid.endsWith('@broadcast') ||
-          jid.endsWith('@newsletter') ||
-          jid.endsWith('@g.us'),
         msgRetryCounterCache: this.msgRetryCounterCache,
         userDevicesCache: this.userDevicesCache,
-        placeholderResendCache: disabledPlaceholderResendCache,
-        maxMsgRetryCount: 3,
-        retryRequestDelayMs: 500,
+        maxMsgRetryCount: 5,
+        retryRequestDelayMs: 350,
         getMessage: (key) => this.lookupMessageForRetry(key),
       });
 
@@ -951,6 +918,16 @@ class UserWhatsAppSession {
             continue;
           }
           if (type !== 'notify') continue;
+          const jid = msg.key?.remoteJid || 'unknown';
+          if (
+            jid !== 'status@broadcast' &&
+            !jid.endsWith('@g.us') &&
+            !jid.endsWith('@newsletter')
+          ) {
+            console.log(
+              `[WA][${this.userId}] Evento messages.upsert (type=${type}, fromMe=${Boolean(msg.key?.fromMe)}, jid=${jid})`
+            );
+          }
           await this.handleIncomingMessage(msg);
         }
       });
