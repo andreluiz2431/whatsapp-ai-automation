@@ -13,6 +13,7 @@ import {
   Shield,
   SlidersHorizontal,
   Sparkles,
+  User,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AiUsageSummary, AuthUser, WhatsAppState } from '../types';
@@ -37,6 +38,7 @@ interface Props {
   unreadTotal: number;
   attentionTotal?: number;
   onToggleGlobalPause: () => void;
+  onToggleNewConversationMode: () => void;
   onLogout: () => void;
 }
 
@@ -92,6 +94,7 @@ export function Sidebar({
   unreadTotal,
   attentionTotal = 0,
   onToggleGlobalPause,
+  onToggleNewConversationMode,
   onLogout,
 }: Props) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -268,6 +271,39 @@ export function Sidebar({
 
                 <button
                   type="button"
+                  disabled={waState.globalAutomationPaused}
+                  onClick={() => {
+                    onToggleNewConversationMode();
+                    setAccountMenuOpen(false);
+                  }}
+                  title={
+                    waState.globalAutomationPaused
+                      ? 'Disponível quando a Automação Global estiver ativa'
+                      : waState.defaultNewConversationMode === 'MANUAL'
+                        ? 'Novos contatos entram no Manual (sem IA). Clique para mudar para Automático.'
+                        : 'Novos contatos entram no Automático (com IA). Clique para mudar para Manual (sem IA).'
+                  }
+                  className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                    waState.defaultNewConversationMode === 'MANUAL'
+                      ? 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-500/35 hover:bg-sky-500/25'
+                      : 'bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-500/35 hover:bg-emerald-500/25'
+                  }`}
+                >
+                  {waState.defaultNewConversationMode === 'MANUAL' ? (
+                    <>
+                      <User className="h-3.5 w-3.5 shrink-0" />
+                      Novas msgs: Manual (Sem IA)
+                    </>
+                  ) : (
+                    <>
+                      <Bot className="h-3.5 w-3.5 shrink-0" />
+                      Novas msgs: IA Automática
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => {
                     setAccountMenuOpen(false);
                     onLogout();
@@ -372,6 +408,36 @@ export function Sidebar({
             <>
               <PauseCircle className="h-4 w-4" />
               Pausar Automação Global
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          disabled={waState.globalAutomationPaused}
+          onClick={onToggleNewConversationMode}
+          title={
+            waState.globalAutomationPaused
+              ? 'Ative a Automação Global acima para escolher o modo inicial de novas mensagens'
+              : waState.defaultNewConversationMode === 'MANUAL'
+                ? 'Novas conversas começam no Manual (sem IA). Conversas já no Automático continuam com IA. Clique para alternar.'
+                : 'Novas conversas começam no Automático (com IA). Clique para mudar para Manual (sem IA).'
+          }
+          className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+            waState.defaultNewConversationMode === 'MANUAL'
+              ? 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-500/35 hover:bg-sky-500/25'
+              : 'bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-500/35 hover:bg-emerald-500/25'
+          }`}
+        >
+          {waState.defaultNewConversationMode === 'MANUAL' ? (
+            <>
+              <User className="h-3.5 w-3.5 shrink-0" />
+              <span>Novas msgs: Manual (Sem IA)</span>
+            </>
+          ) : (
+            <>
+              <Bot className="h-3.5 w-3.5 shrink-0" />
+              <span>Novas msgs: IA Automática</span>
             </>
           )}
         </button>

@@ -13,6 +13,7 @@ export interface WhatsAppStatePayload {
   connectedName: string | null;
   qrDataUrl: string | null;
   globalAutomationPaused: boolean;
+  defaultNewConversationMode: 'AUTO' | 'MANUAL';
   hasSavedSession: boolean;
   lastError: string | null;
 }

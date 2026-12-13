@@ -59,6 +59,7 @@ settingsRouter.put('/', async (req, res) => {
       aiProviderSummary,
       aiProviderVision,
       globalAutomationPaused,
+      defaultNewConversationMode,
       autoPauseOnManualSend,
       autoSummarizeConversations,
       enableImageReading,
@@ -175,6 +176,15 @@ settingsRouter.put('/', async (req, res) => {
           : {}),
         ...(globalAutomationPaused !== undefined
           ? { globalAutomationPaused: Boolean(globalAutomationPaused) }
+          : {}),
+        ...(defaultNewConversationMode !== undefined
+          ? {
+              defaultNewConversationMode:
+                String(defaultNewConversationMode).trim().toUpperCase() ===
+                'MANUAL'
+                  ? 'MANUAL'
+                  : 'AUTO',
+            }
           : {}),
         ...(autoPauseOnManualSend !== undefined
           ? { autoPauseOnManualSend: Boolean(autoPauseOnManualSend) }

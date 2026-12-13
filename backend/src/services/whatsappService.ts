@@ -723,6 +723,8 @@ class UserWhatsAppSession {
       connectedName: this.connectedName,
       qrDataUrl: this.qrDataUrl,
       globalAutomationPaused: settings?.globalAutomationPaused ?? false,
+      defaultNewConversationMode:
+        settings?.defaultNewConversationMode === 'MANUAL' ? 'MANUAL' : 'AUTO',
       hasSavedSession: this.hasSavedSession(),
       lastError: this.lastError,
     };
@@ -1355,6 +1357,9 @@ class UserWhatsAppSession {
         },
       });
 
+      const initialNewConvMode: 'AUTO' | 'MANUAL' =
+        settings?.defaultNewConversationMode === 'MANUAL' ? 'MANUAL' : 'AUTO';
+
       const conversation = await prisma.conversation.upsert({
         where: { contactId: contact.id },
         update: {
@@ -1365,7 +1370,7 @@ class UserWhatsAppSession {
         create: {
           userId: this.userId,
           contactId: contact.id,
-          mode: 'AUTO',
+          mode: initialNewConvMode,
           lastMessageAt: new Date(),
           lastMessagePreview: body.slice(0, 120),
           unreadCount: 1,

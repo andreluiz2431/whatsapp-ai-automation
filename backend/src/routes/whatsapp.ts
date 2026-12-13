@@ -91,3 +91,38 @@ whatsappRouter.post('/pause-global', async (req, res) => {
     });
   }
 });
+
+whatsappRouter.post('/new-conversation-mode', async (req, res) => {
+  try {
+    const userId = req.user!.id;
+    const rawMode = String(req.body?.mode || '').trim().toUpperCase();
+    const targetMode: 'AUTO' | 'MANUAL' =
+      rawMode === 'MANUAL' ? 'MANUAL' : 'AUTO';
+
+    await prisma.userSettings.update({
+      where: { userId },
+      data: { defaultNewConversationMode: targetMode },
+    });
+
+    await logActivity(
+      userId,
+      'SYSTEM',
+      targetMode === 'MANUAL'
+        ? 'Novas conversas configuradas para iniciar em modo Manual (sem IA).'
+        : 'Novas conversas configuradas para iniciar em modo Automático (com IA).',
+      'INFO'
+    );
+
+    const session = whatsappManager.getSession(userId);
+    await session.broadcastStatus();
+    const state = await session.getState();
+    res.json({ ok: true, state });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao alterar modo padrão de novas conversas.',
+    });
+  }
+});

@@ -63,6 +63,7 @@ model UserSettings {
   aiProviderSummary          String    @default("DEFAULT") // DEFAULT | gemini | groq | ollama
   aiProviderVision           String    @default("DEFAULT") // DEFAULT | gemini | groq | ollama
   globalAutomationPaused     Boolean   @default(false)
+  defaultNewConversationMode String    @default("AUTO") // AUTO | MANUAL
   autoPauseOnManualSend      Boolean   @default(true)
   autoSummarizeConversations Boolean   @default(false)
   enableImageReading         Boolean   @default(false)

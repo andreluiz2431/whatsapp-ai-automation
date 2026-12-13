@@ -17,6 +17,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  User,
   Wifi,
   Wrench,
 } from 'lucide-react';
@@ -35,6 +36,7 @@ interface Props {
   waState: WhatsAppState;
   campaignRuntime: CampaignRuntimeState;
   onToggleGlobalPause: () => void;
+  onToggleNewConversationMode: () => void;
   onGoToSettings: () => void;
   onOpenOnboarding: () => void;
   onOpenConversation: (conversationId: string) => void;
@@ -51,6 +53,7 @@ export function DashboardPage({
   waState,
   campaignRuntime,
   onToggleGlobalPause,
+  onToggleNewConversationMode,
   onGoToSettings,
   onOpenOnboarding,
   onOpenConversation,
@@ -512,6 +515,34 @@ export function DashboardPage({
                 <>
                   <PauseCircle className="h-4 w-4" />
                   Pausar IA Global
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={waState.globalAutomationPaused}
+              onClick={onToggleNewConversationMode}
+              title={
+                waState.globalAutomationPaused
+                  ? 'Disponível com a IA Global ativa'
+                  : 'Define se novas conversas iniciam no Automático (IA) ou Manual (sem IA)'
+              }
+              className={`col-span-2 inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                waState.defaultNewConversationMode === 'MANUAL'
+                  ? 'border border-sky-500/35 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                  : 'border border-emerald-500/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+              }`}
+            >
+              {waState.defaultNewConversationMode === 'MANUAL' ? (
+                <>
+                  <User className="h-4 w-4 shrink-0" />
+                  Novas mensagens: Manual (Sem IA) — clique p/ Automático
+                </>
+              ) : (
+                <>
+                  <Bot className="h-4 w-4 shrink-0" />
+                  Novas mensagens: Automático (Com IA) — clique p/ Manual
                 </>
               )}
             </button>

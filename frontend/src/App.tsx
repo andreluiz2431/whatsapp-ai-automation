@@ -28,6 +28,7 @@ const INITIAL_WA_STATE: WhatsAppState = {
   connectedName: null,
   qrDataUrl: null,
   globalAutomationPaused: false,
+  defaultNewConversationMode: 'AUTO',
   hasSavedSession: false,
   lastError: null,
 };
@@ -164,6 +165,24 @@ export default function App() {
     }
   };
 
+  const handleToggleNewConversationMode = async () => {
+    const nextMode: 'AUTO' | 'MANUAL' =
+      waState.defaultNewConversationMode === 'MANUAL' ? 'AUTO' : 'MANUAL';
+    try {
+      const res = await api.post<{ state: WhatsAppState }>(
+        '/whatsapp/new-conversation-mode',
+        { mode: nextMode }
+      );
+      setWaState(res.state);
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao alterar modo padrão de novas conversas.'
+      );
+    }
+  };
+
   const handleLogout = async () => {
     try {
       await api.post('/auth/logout');
@@ -225,6 +244,7 @@ export default function App() {
         unreadTotal={unreadTotal}
         attentionTotal={attentionTotal}
         onToggleGlobalPause={handleToggleGlobalPause}
+        onToggleNewConversationMode={handleToggleNewConversationMode}
         onLogout={handleLogout}
       />
 
@@ -240,6 +260,7 @@ export default function App() {
             waState={waState}
             campaignRuntime={campaignRuntime}
             onToggleGlobalPause={handleToggleGlobalPause}
+            onToggleNewConversationMode={handleToggleNewConversationMode}
             onGoToSettings={() => setActiveTab('settings')}
             onOpenOnboarding={() => setShowOnboarding(true)}
             onOpenConversation={(convId) => {
