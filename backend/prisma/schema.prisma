@@ -23,6 +23,7 @@ model User {
   cnpj                 String?                   @unique
   companyName          String?
   multiAgentEnabled    Boolean                   @default(false)
+  themePreference      String                    @default("dark") // dark | light
   permissionsJson      String                    @default("{\"conversations\":true,\"rules\":true,\"training\":true,\"campaigns\":true,\"vision\":true,\"audio\":true,\"calendar\":true,\"pipeline\":true}")
   adminNotes           String?
   lastLoginAt          DateTime?

@@ -28,6 +28,7 @@ export interface AuthUser {
   cnpj?: string | null;
   companyName?: string | null;
   multiAgentEnabled?: boolean;
+  themePreference?: 'dark' | 'light';
   isTeamAgent?: boolean;
   workspaceOwnerId?: string;
   workspaceCompanyName?: string | null;

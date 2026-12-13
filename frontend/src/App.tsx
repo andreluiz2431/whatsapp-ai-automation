@@ -48,6 +48,13 @@ const INITIAL_RUNTIME: CampaignRuntimeState = {
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('zapflow_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const [publicView, setPublicView] = useState<'landing' | 'auth'>('landing');
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>(
     'login'
@@ -273,6 +280,42 @@ export default function App() {
     setActiveTab('dashboard');
   };
 
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('zapflow_theme', theme);
+    } catch {
+      // ignora restrição de storage
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'light' ? '#f1f5f9' : '#020617');
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    if (user?.themePreference === 'light' || user?.themePreference === 'dark') {
+      setTheme(user.themePreference);
+    }
+  }, [user?.id, user?.themePreference]);
+
+  const handleSetTheme = useCallback(
+    async (nextTheme: 'dark' | 'light') => {
+      setTheme(nextTheme);
+      setUser((prev) =>
+        prev ? { ...prev, themePreference: nextTheme } : prev
+      );
+      if (user) {
+        try {
+          await api.patch('/auth/theme', { theme: nextTheme });
+        } catch {
+          // mantém escolha aplicada localmente se houver oscilação momentânea
+        }
+      }
+    },
+    [user]
+  );
+
   // Se atendente tentar acessar aba restrita, redireciona automaticamente ao Painel do Atendente
   useEffect(() => {
     if (!user?.isTeamAgent) return;
@@ -332,6 +375,8 @@ export default function App() {
         unreadTotal={unreadTotal}
         attentionTotal={attentionTotal}
         calendarPendingCount={calendarPendingCount}
+        theme={theme}
+        onChangeTheme={(next) => void handleSetTheme(next)}
         onToggleGlobalPause={handleToggleGlobalPause}
         onToggleNewConversationMode={handleToggleNewConversationMode}
         onLogout={handleLogout}
@@ -403,7 +448,13 @@ export default function App() {
             onClearOAuthNotice={() => setCalendarOAuthNotice(null)}
           />
         )}
-        {activeTab === 'settings' && !isTeamAgent && <SettingsPage user={user} />}
+        {activeTab === 'settings' && !isTeamAgent && (
+          <SettingsPage
+            user={user}
+            theme={theme}
+            onChangeTheme={(next) => void handleSetTheme(next)}
+          />
+        )}
         {activeTab === 'guide' && !isTeamAgent && (
           <GuidePage
             onNavigate={setActiveTab}

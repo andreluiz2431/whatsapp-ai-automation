@@ -333,6 +333,41 @@ authRouter.post('/google', async (req, res) => {
   }
 });
 
+authRouter.patch('/theme', async (req, res) => {
+  try {
+    const token = extractTokenFromHeaders(
+      req.headers.cookie,
+      req.headers.authorization
+    );
+    if (!token) {
+      res.status(401).json({ error: 'Autenticação necessária.' });
+      return;
+    }
+    const user = await resolveUserFromToken(token);
+    if (!user) {
+      res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+      return;
+    }
+
+    const raw = String(req.body?.theme || '').trim().toLowerCase();
+    const themePreference: 'dark' | 'light' = raw === 'light' ? 'light' : 'dark';
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { themePreference },
+    });
+
+    res.json({ ok: true, themePreference });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar preferência de tema.',
+    });
+  }
+});
+
 authRouter.post('/logout', (_req, res) => {
   clearSessionCookie(res);
   res.json({ ok: true });

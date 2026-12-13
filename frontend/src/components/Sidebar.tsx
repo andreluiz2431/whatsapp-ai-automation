@@ -9,12 +9,14 @@ import {
   LogOut,
   Megaphone,
   MessageSquare,
+  Moon,
   PauseCircle,
   PlayCircle,
   Settings,
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   User,
   Users,
 } from 'lucide-react';
@@ -44,6 +46,8 @@ interface Props {
   unreadTotal: number;
   attentionTotal?: number;
   calendarPendingCount?: number;
+  theme: 'dark' | 'light';
+  onChangeTheme: (next: 'dark' | 'light') => void;
   onToggleGlobalPause: () => void;
   onToggleNewConversationMode: () => void;
   onLogout: () => void;
@@ -140,6 +144,8 @@ export function Sidebar({
   unreadTotal,
   attentionTotal = 0,
   calendarPendingCount = 0,
+  theme,
+  onChangeTheme,
   onToggleGlobalPause,
   onToggleNewConversationMode,
   onLogout,
@@ -199,7 +205,63 @@ export function Sidebar({
             </p>
           </div>
         </div>
+
+        {/* Seletor rápido de Tema Lua / Sol (Desktop) */}
+        <div
+          role="group"
+          aria-label="Alternar tema claro ou escuro"
+          className="hidden items-center rounded-full border border-slate-700 bg-slate-950 p-0.5 lg:inline-flex"
+        >
+          <button
+            type="button"
+            onClick={() => onChangeTheme('dark')}
+            title="Tema Escuro"
+            aria-label="Ativar Tema Escuro"
+            className={`flex h-6 w-6 items-center justify-center rounded-full transition ${
+              theme === 'dark'
+                ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Moon className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeTheme('light')}
+            title="Tema Claro"
+            aria-label="Ativar Tema Claro"
+            className={`flex h-6 w-6 items-center justify-center rounded-full transition ${
+              theme === 'light'
+                ? 'bg-amber-400 text-slate-950 shadow-sm'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Sun className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
         <div className="flex items-center gap-2 lg:hidden">
+          <button
+            type="button"
+            onClick={() => onChangeTheme(theme === 'dark' ? 'light' : 'dark')}
+            title={
+              theme === 'dark'
+                ? 'Alternar para Tema Claro'
+                : 'Alternar para Tema Escuro'
+            }
+            aria-label={
+              theme === 'dark'
+                ? 'Alternar para Tema Claro'
+                : 'Alternar para Tema Escuro'
+            }
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-700 bg-slate-950 text-amber-400 transition hover:border-emerald-500/50"
+          >
+            {theme === 'dark' ? (
+              <Sun className="h-4 w-4" />
+            ) : (
+              <Moon className="h-4 w-4 text-indigo-400" />
+            )}
+          </button>
           {!isAgent && aiUsage && (
             <button
               type="button"

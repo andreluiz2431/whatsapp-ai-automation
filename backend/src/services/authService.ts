@@ -47,6 +47,7 @@ export interface AuthUser {
   cnpj: string | null;
   companyName: string | null;
   multiAgentEnabled: boolean;
+  themePreference: 'dark' | 'light';
   isTeamAgent: boolean;
   workspaceOwnerId: string;
   workspaceCompanyName: string | null;
@@ -144,6 +145,7 @@ export function formatAuthUser(dbUser: {
   cnpj?: string | null;
   companyName?: string | null;
   multiAgentEnabled?: boolean;
+  themePreference?: string | null;
   permissionsJson: string;
 }): AuthUser {
   const role: 'ADMIN' | 'USER' =
@@ -168,6 +170,7 @@ export function formatAuthUser(dbUser: {
     cnpj: dbUser.cnpj || null,
     companyName: dbUser.companyName || null,
     multiAgentEnabled: Boolean(dbUser.multiAgentEnabled),
+    themePreference: dbUser.themePreference === 'light' ? 'light' : 'dark',
     isTeamAgent: false,
     workspaceOwnerId: dbUser.id,
     workspaceCompanyName: dbUser.companyName || null,
@@ -371,6 +374,7 @@ export async function resolveAuthUserById(userId: string): Promise<AuthUser | nu
       cnpj: true,
       companyName: true,
       multiAgentEnabled: true,
+      themePreference: true,
       permissionsJson: true,
     },
   });

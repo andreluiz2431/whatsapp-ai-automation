@@ -403,9 +403,11 @@ function SettingsAccordionBlock({
 
 interface Props {
   user?: AuthUser;
+  theme?: 'dark' | 'light';
+  onChangeTheme?: (next: 'dark' | 'light') => void;
 }
 
-export function SettingsPage({ user }: Props) {
+export function SettingsPage({ user, theme = 'dark', onChangeTheme }: Props) {
   const isAdmin = Boolean(user?.isOwner || user?.role === 'ADMIN');
   const canUseVision = isAdmin || user?.permissions?.vision !== false;
   const canUseAudio = isAdmin || user?.permissions?.audio !== false;
@@ -1211,6 +1213,96 @@ export function SettingsPage({ user }: Props) {
           </button>
         </div>
       </div>
+
+      {/* Card Aparência & Tema da Aplicação (salvo direto na conta do usuário) */}
+      {onChangeTheme && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-950/80 text-amber-400">
+                {theme === 'light' ? (
+                  <Sun className="h-5 w-5" />
+                ) : (
+                  <Moon className="h-5 w-5 text-emerald-400" />
+                )}
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white sm:text-base">
+                  Aparência &amp; Tema da Aplicação
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Escolha entre o tema escuro ou claro. Sua preferência é salva automaticamente na sua conta e sincronizada em todos os dispositivos.
+                </p>
+              </div>
+            </div>
+            <span className="self-start rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 sm:self-center">
+              Ativo: {theme === 'light' ? 'Tema Claro' : 'Tema Escuro'}
+            </span>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => onChangeTheme('dark')}
+              className={`flex items-center gap-3.5 rounded-xl border p-3.5 text-left transition ${
+                theme === 'dark'
+                  ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/30'
+                  : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex h-11 w-14 shrink-0 flex-col justify-between rounded-lg border border-slate-700 bg-[#020617] p-1.5">
+                <div className="h-1.5 w-8 rounded-full bg-emerald-400" />
+                <div className="space-y-1">
+                  <div className="h-1 w-full rounded-full bg-slate-700" />
+                  <div className="h-1 w-2/3 rounded-full bg-slate-800" />
+                </div>
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="flex items-center gap-1.5 text-sm font-bold text-white">
+                  <Moon className="h-4 w-4 text-emerald-400" />
+                  Tema Escuro
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Conforto visual em ambientes com pouca luz.
+                </p>
+              </div>
+              {theme === 'dark' && (
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeTheme('light')}
+              className={`flex items-center gap-3.5 rounded-xl border p-3.5 text-left transition ${
+                theme === 'light'
+                  ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/30'
+                  : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex h-11 w-14 shrink-0 flex-col justify-between rounded-lg border border-slate-300 bg-[#f1f5f9] p-1.5">
+                <div className="h-1.5 w-8 rounded-full bg-emerald-500" />
+                <div className="space-y-1">
+                  <div className="h-1 w-full rounded-full bg-slate-300" />
+                  <div className="h-1 w-2/3 rounded-full bg-slate-200" />
+                </div>
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="flex items-center gap-1.5 text-sm font-bold text-white">
+                  <Sun className="h-4 w-4 text-amber-400" />
+                  Tema Claro
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Interface clara e limpa para uso diurno intenso.
+                </p>
+              </div>
+              {theme === 'light' && (
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-amber-400" />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
 
       <form onSubmit={handleSaveAll} className="space-y-3.5">
         {/* 1. Provedor de IA */}
