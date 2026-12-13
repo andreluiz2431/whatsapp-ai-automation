@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { NavTab, Sidebar } from './components/Sidebar';
 import { api } from './lib/api';
+import {
+  canUserAccessTab,
+  getTabPath,
+  getTabTitle,
+  navigateHistory,
+  parseAppLocation,
+} from './lib/router';
 import { socket } from './lib/socket';
 import { AdminPage } from './pages/AdminPage';
 import { AuthPage } from './pages/AuthPage';
@@ -46,6 +53,9 @@ const INITIAL_RUNTIME: CampaignRuntimeState = {
 };
 
 export default function App() {
+  const initialRouteRef = useRef(
+    parseAppLocation(window.location.pathname, window.location.search)
+  );
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -55,11 +65,15 @@ export default function App() {
       return 'dark';
     }
   });
-  const [publicView, setPublicView] = useState<'landing' | 'auth'>('landing');
-  const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>(
-    'login'
+  const [publicView, setPublicView] = useState<'landing' | 'auth'>(
+    () => initialRouteRef.current.publicView
   );
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>(
+    () => initialRouteRef.current.authMode
+  );
+  const [activeTab, setActiveTab] = useState<NavTab>(
+    () => initialRouteRef.current.tab
+  );
   const [waState, setWaState] = useState<WhatsAppState>(INITIAL_WA_STATE);
   const [campaignRuntime, setCampaignRuntime] =
     useState<CampaignRuntimeState>(INITIAL_RUNTIME);
@@ -74,7 +88,32 @@ export default function App() {
     message: string;
   } | null>(null);
   const [focusConversationId, setFocusConversationId] = useState<string | null>(
-    null
+    () => initialRouteRef.current.conversationId
+  );
+
+  const navigateToTab = useCallback(
+    (
+      tab: NavTab,
+      opts?: { conversationId?: string | null; replace?: boolean }
+    ) => {
+      const safeTab = user && !canUserAccessTab(user, tab) ? 'dashboard' : tab;
+      const nextConvId =
+        safeTab === 'conversations' ? (opts?.conversationId ?? null) : null;
+      setActiveTab(safeTab);
+      setFocusConversationId(nextConvId);
+      navigateHistory(getTabPath(safeTab, nextConvId), Boolean(opts?.replace));
+    },
+    [user]
+  );
+
+  const handleSelectedConversationChange = useCallback(
+    (convId: string | null) => {
+      setFocusConversationId(convId);
+      if (activeTab === 'conversations') {
+        navigateHistory(getTabPath('conversations', convId), false);
+      }
+    },
+    [activeTab]
   );
 
   const isTeamAgent = Boolean(user?.isTeamAgent);
@@ -118,6 +157,7 @@ export default function App() {
     const calErr = params.get('calendar_error');
     if (tabParam === 'calendar' || connected || calErr) {
       setActiveTab('calendar');
+      setFocusConversationId(null);
       if (connected === '1') {
         setCalendarOAuthNotice({
           ok: true,
@@ -130,7 +170,7 @@ export default function App() {
           message: calErr,
         });
       }
-      window.history.replaceState({}, '', window.location.pathname);
+      navigateHistory(getTabPath('calendar'), true);
     }
   }, []);
 
@@ -278,6 +318,8 @@ export default function App() {
     setUser(null);
     setPublicView('landing');
     setActiveTab('dashboard');
+    setFocusConversationId(null);
+    navigateHistory('/', false);
   };
 
   useEffect(() => {
@@ -316,15 +358,69 @@ export default function App() {
     [user]
   );
 
-  // Se atendente tentar acessar aba restrita, redireciona automaticamente ao Painel do Atendente
+  // Sincroniza URL canônica e permissões de rota ao autenticar ou trocar de menu
   useEffect(() => {
-    if (!user?.isTeamAgent) return;
-    const allowed: NavTab[] = ['dashboard', 'conversations'];
-    if (user.teamCanViewPipeline) allowed.push('pipeline');
-    if (!allowed.includes(activeTab)) {
+    if (!authChecked || !user) return;
+    const allowed = canUserAccessTab(user, activeTab);
+    const safeTab: NavTab = allowed ? activeTab : 'dashboard';
+    const safeConvId = safeTab === 'conversations' ? focusConversationId : null;
+    if (!allowed) {
       setActiveTab('dashboard');
+      setFocusConversationId(null);
     }
-  }, [user, activeTab]);
+    const targetPath = getTabPath(safeTab, safeConvId);
+    if (window.location.pathname !== targetPath) {
+      navigateHistory(targetPath, true);
+    }
+  }, [authChecked, user, activeTab, focusConversationId]);
+
+  // Suporte completo aos botões Voltar / Avançar do navegador (popstate)
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseAppLocation(
+        window.location.pathname,
+        window.location.search
+      );
+      if (user) {
+        const requestedTab = parsed.kind === 'app' ? parsed.tab : 'dashboard';
+        const safeTab = canUserAccessTab(user, requestedTab)
+          ? requestedTab
+          : 'dashboard';
+        const safeConvId =
+          safeTab === 'conversations' ? parsed.conversationId : null;
+        setActiveTab(safeTab);
+        setFocusConversationId(safeConvId);
+        const canonical = getTabPath(safeTab, safeConvId);
+        if (window.location.pathname !== canonical) {
+          navigateHistory(canonical, true);
+        }
+      } else {
+        setPublicView(parsed.publicView);
+        setAuthInitialMode(parsed.authMode);
+        if (parsed.kind === 'app') {
+          setActiveTab(parsed.tab);
+          setFocusConversationId(parsed.conversationId);
+        }
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [user]);
+
+  // Atualiza o título da aba do navegador conforme a rota ativa
+  useEffect(() => {
+    if (!authChecked) return;
+    if (user) {
+      document.title = getTabTitle(activeTab, Boolean(user.isTeamAgent));
+    } else if (publicView === 'auth') {
+      document.title =
+        authInitialMode === 'register'
+          ? 'Criar Conta — ZapFlow AI'
+          : 'Entrar — ZapFlow AI';
+    } else {
+      document.title = 'ZapFlow AI — Automação Inteligente para WhatsApp';
+    }
+  }, [authChecked, user, activeTab, publicView, authInitialMode]);
 
   if (!authChecked) {
     return (
@@ -341,6 +437,7 @@ export default function App() {
           onGoToAuth={(mode) => {
             setAuthInitialMode(mode);
             setPublicView('auth');
+            navigateHistory(mode === 'register' ? '/cadastro' : '/login');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         />
@@ -349,9 +446,14 @@ export default function App() {
     return (
       <AuthPage
         initialMode={authInitialMode}
-        onAuthenticated={setUser}
+        onAuthenticated={(loggedUser) => {
+          setUser(loggedUser);
+        }}
         onBackToLanding={() => {
           setPublicView('landing');
+          setActiveTab('dashboard');
+          setFocusConversationId(null);
+          navigateHistory('/');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
       />
@@ -369,7 +471,7 @@ export default function App() {
       <Sidebar
         user={user}
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(tab) => navigateToTab(tab)}
         waState={waState}
         aiUsage={aiUsage}
         unreadTotal={unreadTotal}
@@ -396,14 +498,13 @@ export default function App() {
             campaignRuntime={campaignRuntime}
             onToggleGlobalPause={handleToggleGlobalPause}
             onToggleNewConversationMode={handleToggleNewConversationMode}
-            onGoToSettings={() => setActiveTab('settings')}
-            onGoToConversations={() => setActiveTab('conversations')}
-            onGoToPipeline={() => setActiveTab('pipeline')}
+            onGoToSettings={() => navigateToTab('settings')}
+            onGoToConversations={() => navigateToTab('conversations')}
+            onGoToPipeline={() => navigateToTab('pipeline')}
             onOpenOnboarding={() => setShowOnboarding(true)}
-            onOpenConversation={(convId) => {
-              setFocusConversationId(convId);
-              setActiveTab('conversations');
-            }}
+            onOpenConversation={(convId) =>
+              navigateToTab('conversations', { conversationId: convId })
+            }
           />
         )}
         {activeTab === 'conversations' && (
@@ -412,20 +513,19 @@ export default function App() {
             waState={waState}
             onUnreadChange={refreshUnread}
             initialConversationId={focusConversationId}
-            onConsumedInitialConversation={() => setFocusConversationId(null)}
+            onSelectedConversationChange={handleSelectedConversationChange}
             canUseCalendar={canUseCalendar}
             canUsePipeline={canUsePipeline}
-            onOpenCalendar={() => setActiveTab('calendar')}
-            onOpenPipeline={() => setActiveTab('pipeline')}
+            onOpenCalendar={() => navigateToTab('calendar')}
+            onOpenPipeline={() => navigateToTab('pipeline')}
           />
         )}
         {activeTab === 'pipeline' && canUsePipeline && (
           <PipelinePage
             user={user}
-            onOpenConversation={(convId) => {
-              setFocusConversationId(convId);
-              setActiveTab('conversations');
-            }}
+            onOpenConversation={(convId) =>
+              navigateToTab('conversations', { conversationId: convId })
+            }
           />
         )}
         {activeTab === 'team' && !isTeamAgent && <TeamPage />}
@@ -441,10 +541,9 @@ export default function App() {
           <CalendarPage
             userEmail={user.email}
             isAdmin={Boolean(user.isOwner || user.role === 'ADMIN')}
-            onOpenConversation={(convId) => {
-              setFocusConversationId(convId);
-              setActiveTab('conversations');
-            }}
+            onOpenConversation={(convId) =>
+              navigateToTab('conversations', { conversationId: convId })
+            }
             onPendingCountChange={setCalendarPendingCount}
             oauthNotice={calendarOAuthNotice}
             onClearOAuthNotice={() => setCalendarOAuthNotice(null)}
@@ -459,7 +558,7 @@ export default function App() {
         )}
         {activeTab === 'guide' && !isTeamAgent && (
           <GuidePage
-            onNavigate={setActiveTab}
+            onNavigate={(tab) => navigateToTab(tab)}
             onOpenOnboarding={() => setShowOnboarding(true)}
           />
         )}
@@ -478,7 +577,7 @@ export default function App() {
             localStorage.setItem(`zapflow_onboarding_done_${user.id}`, '1');
             setShowOnboarding(false);
             if (targetTab) {
-              setActiveTab(targetTab);
+              navigateToTab(targetTab);
             }
           }}
         />

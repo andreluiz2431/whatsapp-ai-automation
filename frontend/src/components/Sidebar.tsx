@@ -21,6 +21,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { getTabPath } from '../lib/router';
 import { AiUsageSummary, AuthUser, WhatsAppState } from '../types';
 import { StatusBadge } from './StatusBadge';
 
@@ -465,10 +466,24 @@ export function Sidebar({
         }).map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
+          const href = getTabPath(item.id);
           return (
-            <button
+            <a
               key={item.id}
-              onClick={() => onSelectTab(item.id)}
+              href={href}
+              aria-current={active ? 'page' : undefined}
+              onClick={(e) => {
+                if (
+                  !e.metaKey &&
+                  !e.ctrlKey &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  e.button === 0
+                ) {
+                  e.preventDefault();
+                  onSelectTab(item.id);
+                }
+              }}
               className={`flex shrink-0 items-center justify-between rounded-xl px-3.5 py-2 text-sm font-medium transition ${
                 active
                   ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
@@ -514,7 +529,7 @@ export function Sidebar({
                   )}
                 </span>
               )}
-            </button>
+            </a>
           );
         })}
       </nav>

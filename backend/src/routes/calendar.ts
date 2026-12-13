@@ -63,7 +63,7 @@ export async function handleCalendarOAuthCallback(
   const errorParam = String(req.query.error || '').trim();
   if (errorParam) {
     res.redirect(
-      `${frontendBase}/?tab=calendar&calendar_error=${encodeURIComponent(
+      `${frontendBase}/agenda?calendar_error=${encodeURIComponent(
         `Autorização cancelada ou negada pelo Google (${errorParam}).`
       )}`
     );
@@ -76,7 +76,7 @@ export async function handleCalendarOAuthCallback(
 
   if (!code || !verified) {
     res.redirect(
-      `${frontendBase}/?tab=calendar&calendar_error=${encodeURIComponent(
+      `${frontendBase}/agenda?calendar_error=${encodeURIComponent(
         'Sessão de autorização inválida ou expirada. Tente conectar novamente.'
       )}`
     );
@@ -89,14 +89,14 @@ export async function handleCalendarOAuthCallback(
       code,
       verified.redirectUri
     );
-    res.redirect(`${frontendBase}/?tab=calendar&calendar_connected=1`);
+    res.redirect(`${frontendBase}/agenda?calendar_connected=1`);
   } catch (err) {
     const msg =
       err instanceof Error
         ? err.message
         : 'Erro ao finalizar conexão com Google Agenda.';
     res.redirect(
-      `${frontendBase}/?tab=calendar&calendar_error=${encodeURIComponent(msg)}`
+      `${frontendBase}/agenda?calendar_error=${encodeURIComponent(msg)}`
     );
   }
 }

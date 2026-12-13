@@ -107,7 +107,7 @@ interface Props {
   waState: WhatsAppState;
   onUnreadChange: () => void;
   initialConversationId?: string | null;
-  onConsumedInitialConversation?: () => void;
+  onSelectedConversationChange?: (conversationId: string | null) => void;
   canUseCalendar?: boolean;
   canUsePipeline?: boolean;
   onOpenCalendar?: () => void;
@@ -119,7 +119,7 @@ export function ConversationsPage({
   waState,
   onUnreadChange,
   initialConversationId,
-  onConsumedInitialConversation,
+  onSelectedConversationChange,
   canUseCalendar = false,
   canUsePipeline = false,
   onOpenCalendar,
@@ -131,7 +131,12 @@ export function ConversationsPage({
   const [multiAgentActive, setMultiAgentActive] = useState(false);
   const [assigningConv, setAssigningConv] = useState(false);
   const [creatingPipelineCard, setCreatingPipelineCard] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => initialConversationId ?? null
+  );
+  const lastSyncedConvIdRef = useRef<string | null>(
+    initialConversationId ?? null
+  );
   const [messages, setMessages] = useState<Message[]>([]);
   const [replyQueue, setReplyQueue] = useState<AiReplyQueueItem[]>([]);
   const [queueActionId, setQueueActionId] = useState<string | null>(null);
@@ -294,12 +299,22 @@ export function ConversationsPage({
   }, []);
 
   useEffect(() => {
-    if (initialConversationId) {
-      setSelectedId(initialConversationId);
-      setShowTagsPanel(false);
-      onConsumedInitialConversation?.();
+    const incoming = initialConversationId ?? null;
+    if (incoming !== lastSyncedConvIdRef.current) {
+      lastSyncedConvIdRef.current = incoming;
+      setSelectedId(incoming);
+      if (incoming) {
+        setShowTagsPanel(false);
+      }
     }
-  }, [initialConversationId, onConsumedInitialConversation]);
+  }, [initialConversationId]);
+
+  useEffect(() => {
+    if (selectedId !== lastSyncedConvIdRef.current) {
+      lastSyncedConvIdRef.current = selectedId;
+      onSelectedConversationChange?.(selectedId);
+    }
+  }, [selectedId, onSelectedConversationChange]);
 
   useEffect(() => {
     setEditingContactName(false);
