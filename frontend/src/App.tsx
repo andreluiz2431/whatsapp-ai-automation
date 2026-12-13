@@ -273,6 +273,16 @@ export default function App() {
     setActiveTab('dashboard');
   };
 
+  // Se atendente tentar acessar aba restrita, redireciona automaticamente ao Painel do Atendente
+  useEffect(() => {
+    if (!user?.isTeamAgent) return;
+    const allowed: NavTab[] = ['dashboard', 'conversations'];
+    if (user.teamCanViewPipeline) allowed.push('pipeline');
+    if (!allowed.includes(activeTab)) {
+      setActiveTab('dashboard');
+    }
+  }, [user, activeTab]);
+
   if (!authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
@@ -304,16 +314,6 @@ export default function App() {
       />
     );
   }
-
-  // Se atendente tentar acessar aba restrita, redireciona automaticamente ao Painel do Atendente
-  useEffect(() => {
-    if (!user?.isTeamAgent) return;
-    const allowed: NavTab[] = ['dashboard', 'conversations'];
-    if (user.teamCanViewPipeline) allowed.push('pipeline');
-    if (!allowed.includes(activeTab)) {
-      setActiveTab('dashboard');
-    }
-  }, [user, activeTab]);
 
   const isFullHeightTab = activeTab === 'conversations';
 
