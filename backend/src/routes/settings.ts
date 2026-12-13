@@ -62,6 +62,10 @@ settingsRouter.put('/', async (req, res) => {
       defaultNewConversationMode,
       autoPauseOnManualSend,
       autoSummarizeConversations,
+      alertOnConversationEnd,
+      alertOnLongConversation,
+      longConversationMessageLimit,
+      pauseAiOnLongConversation,
       enableImageReading,
       geminiVisionModel,
       imageAnalysisPrompt,
@@ -191,6 +195,26 @@ settingsRouter.put('/', async (req, res) => {
           : {}),
         ...(autoSummarizeConversations !== undefined
           ? { autoSummarizeConversations: Boolean(autoSummarizeConversations) }
+          : {}),
+        ...(alertOnConversationEnd !== undefined
+          ? { alertOnConversationEnd: Boolean(alertOnConversationEnd) }
+          : {}),
+        ...(alertOnLongConversation !== undefined
+          ? { alertOnLongConversation: Boolean(alertOnLongConversation) }
+          : {}),
+        ...(longConversationMessageLimit !== undefined
+          ? {
+              longConversationMessageLimit: Math.max(
+                4,
+                Math.min(
+                  200,
+                  Math.round(Number(longConversationMessageLimit) || 20)
+                )
+              ),
+            }
+          : {}),
+        ...(pauseAiOnLongConversation !== undefined
+          ? { pauseAiOnLongConversation: Boolean(pauseAiOnLongConversation) }
           : {}),
         ...(enableImageReading !== undefined && allowVision
           ? { enableImageReading: Boolean(enableImageReading) }

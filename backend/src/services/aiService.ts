@@ -58,6 +58,8 @@ export interface ResolvedRuleResult {
 export interface AiReplyResult {
   text: string;
   shouldTransferToHuman: boolean;
+  conversationEnded: boolean;
+  conversationEndReason?: string;
   ruleName: string;
   ruleLevel: string;
 }
@@ -70,7 +72,37 @@ export interface AiHealthStatus {
 }
 
 const TRANSFER_TOKEN = '[TRANSFERIR_HUMANO]';
+const CONVERSATION_END_TOKEN = '[FIM_CONVERSA]';
+const CONVERSATION_END_MATCH_RE = /\[FIM_CONVERSA(?:\s*:\s*([^\]]+))?\]/i;
+const CONVERSATION_END_STRIP_RE = /\[FIM_CONVERSA(?:\s*:\s*[^\]]+)?\]/gi;
 const BRAZIL_TZ = 'America/Sao_Paulo';
+
+function parseAiControlTokens(rawText: string): {
+  cleanText: string;
+  shouldTransferToHuman: boolean;
+  conversationEnded: boolean;
+  conversationEndReason?: string;
+} {
+  const shouldTransferToHuman = rawText.includes(TRANSFER_TOKEN);
+  const endMatch = rawText.match(CONVERSATION_END_MATCH_RE);
+  const conversationEnded = Boolean(endMatch);
+  const rawReason = endMatch?.[1]?.replace(/\s+/g, ' ').trim();
+  const conversationEndReason =
+    rawReason && rawReason.length > 0 ? rawReason.slice(0, 120) : undefined;
+
+  const cleanText = rawText
+    .replace(new RegExp(TRANSFER_TOKEN.replace(/[[\]]/g, '\\$&'), 'gi'), '')
+    .replace(CONVERSATION_END_STRIP_RE, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return {
+    cleanText,
+    shouldTransferToHuman,
+    conversationEnded,
+    conversationEndReason,
+  };
+}
 
 export interface ConversationRuntimeContext {
   alreadySentToday: boolean;
@@ -788,6 +820,14 @@ function buildSystemPrompt(
     '- Mesmo ao variar ou adaptar a forma de escrever, mantenha 100% de assertividade nas informações, valores, prazos e regras da base de conhecimento e dos exemplos.',
     '- Não invente preços, promessas ou dados que não estejam na base de conhecimento.',
     `- Se a CONDIÇÃO DE PARADA for atingida, informe educadamente que um atendente humano dará continuidade e inclua exatamente a tag ${TRANSFER_TOKEN} no final da mensagem.`,
+    ...(settings?.alertOnConversationEnd
+      ? [
+          '',
+          '### DETECÇÃO DE FIM DE CONVERSA (ALERTA PARA REVISÃO HUMANA)',
+          `- Se ficar claro pelo histórico e pela última mensagem que a conversa chegou a um encerramento natural (ex.: cliente agradeceu e se despediu, confirmou que a dúvida/problema foi resolvido, confirmou conclusão de pedido/agendamento sem novas pendências, ou encerrou com "obrigado", "valeu", "resolvido", "tudo certo", "até mais"), responda normalmente de forma cordial e inclua exatamente a tag ${CONVERSATION_END_TOKEN} (ou [FIM_CONVERSA: motivo bem curto]) no final da mensagem.`,
+          `- NÃO inclua ${CONVERSATION_END_TOKEN} se o cliente ainda tiver dúvidas abertas, estiver no meio de uma negociação/suporte ou tiver acabado de iniciar o contato.`,
+        ]
+      : []),
   ]
     .filter(Boolean)
     .join('\n');
@@ -1721,8 +1761,8 @@ export async function generateConversationReply(
     'chat',
     style.temperature
   );
-  const shouldTransferToHuman = rawText.includes(TRANSFER_TOKEN);
-  let cleanText = rawText.replace(TRANSFER_TOKEN, '').trim();
+  const parsed = parseAiControlTokens(rawText);
+  let cleanText = parsed.cleanText;
   if (alreadySentToday && cleanText) {
     cleanText = stripRedundantGreeting(cleanText, conversation.contact.name);
   }
@@ -1731,7 +1771,9 @@ export async function generateConversationReply(
     text:
       cleanText ||
       'Vou transferir seu atendimento para um de nossos especialistas humanos agora mesmo!',
-    shouldTransferToHuman,
+    shouldTransferToHuman: parsed.shouldTransferToHuman,
+    conversationEnded: parsed.conversationEnded,
+    conversationEndReason: parsed.conversationEndReason,
     ruleName: rule?.name || 'Padrão do Sistema',
     ruleLevel: levelLabel,
   };
@@ -2602,8 +2644,8 @@ export async function simulateTrainingChat(
     'training',
     style.temperature
   );
-  const shouldTransferToHuman = rawText.includes(TRANSFER_TOKEN);
-  let cleanText = rawText.replace(TRANSFER_TOKEN, '').trim();
+  const parsed = parseAiControlTokens(rawText);
+  let cleanText = parsed.cleanText;
   if (alreadySentInSim && cleanText) {
     cleanText = stripRedundantGreeting(cleanText, 'Cliente');
   }
@@ -2611,7 +2653,7 @@ export async function simulateTrainingChat(
   return {
     reply: cleanText || 'Transferindo para um atendente humano.',
     ruleName: rule?.name || 'Padrão do Sistema',
-    shouldTransferToHuman,
+    shouldTransferToHuman: parsed.shouldTransferToHuman,
   };
 }
 

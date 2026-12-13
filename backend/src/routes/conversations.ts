@@ -568,6 +568,7 @@ conversationsRouter.post('/:id/resolve-attention', async (req, res) => {
         needsHumanAttention: false,
         humanAttentionReason: null,
         humanAttentionAt: null,
+        attentionResolvedAt: new Date(),
       },
       include: {
         contact: { include: { tags: { include: { tag: true } } } },

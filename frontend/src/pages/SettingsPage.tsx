@@ -97,7 +97,14 @@ const BLOCK_KEYS: Record<BlockId, Array<keyof AppSettings>> = {
     'emojiStyle',
     'customStyleNote',
   ],
-  behavior: ['autoPauseOnManualSend', 'autoSummarizeConversations'],
+  behavior: [
+    'autoPauseOnManualSend',
+    'autoSummarizeConversations',
+    'alertOnConversationEnd',
+    'alertOnLongConversation',
+    'longConversationMessageLimit',
+    'pauseAiOnLongConversation',
+  ],
   businessHours: [
     'businessHoursEnabled',
     'businessHoursTimezone',
@@ -1130,7 +1137,16 @@ export function SettingsPage({ user }: Props) {
     'Leve';
   const styleSummary = `Tom: ${toneLabel} • Flexibilidade: ${flexLabel} • Tamanho: ${lengthLabel} • Emojis: ${emojiLabel}`;
 
-  const behaviorSummary = `Pausa ao enviar manual: ${settings.autoPauseOnManualSend ? 'Ativa' : 'Inativa'} • Resumo automático IA: ${settings.autoSummarizeConversations ? 'Ativo' : 'Inativo'}`;
+  const behaviorSummary = [
+    `Pausa manual: ${settings.autoPauseOnManualSend ? 'Ativa' : 'Inativa'}`,
+    `Resumo IA: ${settings.autoSummarizeConversations ? 'Ativo' : 'Inativo'}`,
+    settings.alertOnConversationEnd ? 'Alerta fim de conversa: Ativo' : null,
+    settings.alertOnLongConversation
+      ? `Alerta conversa longa: ≥ ${settings.longConversationMessageLimit || 20} msgs${settings.pauseAiOnLongConversation ? ' (pausa IA)' : ''}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' • ');
 
   const activeDaysCount = DAY_LIST.filter(
     (d) => schedule[d.key]?.enabled
@@ -2017,6 +2033,136 @@ export function SettingsPage({ user }: Props) {
               </p>
             </div>
           </label>
+
+          {/* Alertas Inteligentes de Revisão no Painel */}
+          <div className="mt-4 space-y-3 border-t border-slate-800/80 pt-4">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-amber-400" />
+              <p className="text-xs font-semibold uppercase tracking-wide text-amber-300">
+                Alertas Inteligentes de Revisão no Painel
+              </p>
+            </div>
+
+            {/* 1. Interpretar fim de conversa */}
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-sm transition hover:border-slate-700">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.alertOnConversationEnd)}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    alertOnConversationEnd: e.target.checked,
+                  })
+                }
+                className="mt-1 accent-amber-500"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium text-white">
+                  Interpretar fim de conversa e gerar alerta para análise no Painel
+                </p>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  A IA identifica automaticamente quando o cliente encerra o assunto (agradecimentos, despedidas, confirmação de resolução ou conclusão) e cria um alerta em{' '}
+                  <strong className="text-slate-300">Atenção de Atendente Humano</strong> para você auditar o atendimento sem interromper o chat.
+                </p>
+              </div>
+            </label>
+
+            {/* 2. Alerta por conversa longa */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <label className="flex cursor-pointer items-start gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.alertOnLongConversation)}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      alertOnLongConversation: e.target.checked,
+                    })
+                  }
+                  className="mt-1 accent-amber-500"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium text-white">
+                    Gerar alerta quando a conversa ficar muito longa (mitigar confusão da IA)
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Conversas muito extensas sem revisão humana aumentam o risco de a IA perder o contexto ou repetir informações. Defina após quantas mensagens consecutivas o alerta deve aparecer no Painel.
+                  </p>
+                </div>
+              </label>
+
+              {settings.alertOnLongConversation && (
+                <div className="mt-3 space-y-3 border-t border-slate-800/80 pl-6 pt-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="text-xs font-medium text-slate-300">
+                      Alertar após quantas mensagens:
+                    </label>
+                    <input
+                      type="number"
+                      min={4}
+                      max={200}
+                      value={settings.longConversationMessageLimit ?? 20}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        setSettings({
+                          ...settings,
+                          longConversationMessageLimit: Number.isFinite(n)
+                            ? Math.max(4, Math.min(200, Math.round(n)))
+                            : 20,
+                        });
+                      }}
+                      className="w-24 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-semibold text-white outline-none focus:border-amber-500"
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[10, 15, 20, 30, 50].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() =>
+                            setSettings({
+                              ...settings,
+                              longConversationMessageLimit: preset,
+                            })
+                          }
+                          className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                            (settings.longConversationMessageLimit ?? 20) === preset
+                              ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                          }`}
+                        >
+                          {preset} msgs
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.pauseAiOnLongConversation)}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          pauseAiOnLongConversation: e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 accent-amber-500"
+                    />
+                    <span className="text-slate-300">
+                      <strong className="text-white">
+                        Também pausar a IA (mudar conversa para Manual)
+                      </strong>{' '}
+                      automaticamente ao atingir o limite de mensagens, evitando respostas confusas até um humano revisar.
+                    </span>
+                  </label>
+
+                  <p className="text-[11px] text-slate-500">
+                    A contagem considera mensagens trocadas desde a última resposta humana ou desde quando você clicou em <em>&ldquo;Marcar como atendido&rdquo;</em> no alerta — então a contagem reinicia automaticamente após cada revisão.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
         </SettingsAccordionBlock>
 
         {/* 4. Horário de Trabalho & Atendimento Fora do Expediente */}

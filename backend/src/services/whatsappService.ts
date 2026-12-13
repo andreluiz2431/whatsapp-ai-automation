@@ -1267,6 +1267,7 @@ class UserWhatsAppSession {
       needsHumanAttention: boolean;
       humanAttentionReason: null;
       humanAttentionAt: null;
+      attentionResolvedAt: Date;
       mode?: string;
     } = {
       lastMessageAt: new Date(),
@@ -1275,6 +1276,7 @@ class UserWhatsAppSession {
       needsHumanAttention: false,
       humanAttentionReason: null,
       humanAttentionAt: null,
+      attentionResolvedAt: new Date(),
     };
 
     if (settings?.autoPauseOnManualSend && conversation.mode === 'AUTO') {
@@ -1588,6 +1590,59 @@ class UserWhatsAppSession {
         return;
       }
 
+      // Se o alerta de conversa longa + pausa automática estiverem ativos e o limite já foi atingido,
+      // alerta e pausa antes de acionar a IA novamente para evitar respostas confusas.
+      if (settings?.alertOnLongConversation) {
+        const longLimit = Math.max(
+          4,
+          Math.min(200, settings.longConversationMessageLimit || 20)
+        );
+        const activeCount = await this.countMessagesSinceLastHumanReview(
+          conversation.id,
+          conversation.attentionResolvedAt
+        );
+        if (activeCount >= longLimit) {
+          const longReason = settings.pauseAiOnLongConversation
+            ? `Conversa longa (${activeCount} mensagens sem intervenção humana — limite: ${longLimit}). IA pausada automaticamente para evitar confusão.`
+            : `Conversa longa (${activeCount} mensagens sem intervenção humana — limite: ${longLimit}). Recomenda-se revisar no painel para evitar confusão da IA.`;
+          const flaggedConv = await prisma.conversation.update({
+            where: { id: conversation.id },
+            data: {
+              ...(settings.pauseAiOnLongConversation ? { mode: 'MANUAL' } : {}),
+              needsHumanAttention: true,
+              humanAttentionAt: new Date(),
+              humanAttentionReason: longReason,
+            },
+            include: {
+              contact: { include: { tags: { include: { tag: true } } } },
+              activeRule: true,
+            },
+          });
+          emitUserEvent(this.userId, 'conversation:updated', flaggedConv);
+          emitUserEvent(this.userId, 'dashboard:refresh', {});
+
+          if (!conversation.needsHumanAttention || settings.pauseAiOnLongConversation) {
+            await logActivity(
+              this.userId,
+              'AI',
+              `Alerta de conversa longa para ${contactLabel}: ${activeCount} mensagens sem revisão humana (limite: ${longLimit})${
+                settings.pauseAiOnLongConversation ? ' — IA pausada automaticamente.' : '.'
+              }`,
+              'WARN'
+            );
+          }
+
+          if (settings.pauseAiOnLongConversation) {
+            void detectCalendarSuggestionFromConversation(
+              this.userId,
+              conversation.id,
+              false
+            ).catch(() => {});
+            return;
+          }
+        }
+      }
+
       // Controle de Horário de Trabalho (Horário Comercial ou Atendimento Inverso)
       const bh = evaluateBusinessHours(settings);
       if (bh.enabled && !bh.aiAllowedNow) {
@@ -1802,17 +1857,27 @@ class UserWhatsAppSession {
         },
       });
 
+      const settingsForAlerts = await prisma.userSettings.findUnique({
+        where: { userId: this.userId },
+      });
+      const attentionEval = await this.evaluatePostAiAttentionAlerts(
+        conversationId,
+        conv.attentionResolvedAt,
+        reply,
+        settingsForAlerts
+      );
+
       const updatedConv = await prisma.conversation.update({
         where: { id: conversationId },
         data: {
           lastMessageAt: new Date(),
           lastMessagePreview: reply.text.slice(0, 120),
-          ...(reply.shouldTransferToHuman
+          ...(attentionEval.shouldFlag
             ? {
-                mode: 'MANUAL',
+                ...(attentionEval.shouldPauseToManual ? { mode: 'MANUAL' } : {}),
                 needsHumanAttention: true,
                 humanAttentionAt: new Date(),
-                humanAttentionReason: `Regra "${reply.ruleName}" redirecionou para atendimento humano.`,
+                humanAttentionReason: attentionEval.reason,
               }
             : {}),
         },
@@ -1829,8 +1894,8 @@ class UserWhatsAppSession {
           contactPhone: conv.contact.phone,
           lastIncomingPreview: preview,
           status: 'RESPONDED',
-          detail: reply.shouldTransferToHuman
-            ? 'Respondido • Redirecionado p/ Humano'
+          detail: attentionEval.queueBadge
+            ? `Respondido • ${attentionEval.queueBadge}`
             : `Respondido (${reply.ruleName})`,
           updatedAt: new Date().toISOString(),
         });
@@ -1847,11 +1912,11 @@ class UserWhatsAppSession {
         'SUCCESS'
       );
 
-      if (reply.shouldTransferToHuman) {
+      if (attentionEval.shouldFlag && attentionEval.logMessage) {
         await logActivity(
           this.userId,
           'AI',
-          `Condição de parada atingida para ${contactLabel}. Alerta de atenção humana ativado no Painel.`,
+          attentionEval.logMessage(contactLabel),
           'WARN'
         );
       }
@@ -1980,17 +2045,24 @@ class UserWhatsAppSession {
         },
       });
 
+      const attentionEval = await this.evaluatePostAiAttentionAlerts(
+        conversationId,
+        conv.attentionResolvedAt,
+        reply,
+        settings
+      );
+
       const updatedConv = await prisma.conversation.update({
         where: { id: conversationId },
         data: {
           lastMessageAt: new Date(),
           lastMessagePreview: reply.text.slice(0, 120),
-          ...(reply.shouldTransferToHuman
+          ...(attentionEval.shouldFlag
             ? {
-                mode: 'MANUAL',
+                ...(attentionEval.shouldPauseToManual ? { mode: 'MANUAL' } : {}),
                 needsHumanAttention: true,
                 humanAttentionAt: new Date(),
-                humanAttentionReason: `Regra "${reply.ruleName}" redirecionou para atendimento humano.`,
+                humanAttentionReason: attentionEval.reason,
               }
             : {}),
         },
@@ -2007,8 +2079,8 @@ class UserWhatsAppSession {
           contactPhone: phone,
           lastIncomingPreview: preview,
           status: 'RESPONDED',
-          detail: reply.shouldTransferToHuman
-            ? 'Respondido • Redirecionado p/ Humano'
+          detail: attentionEval.queueBadge
+            ? `Respondido • ${attentionEval.queueBadge}`
             : `Respondido (${reply.ruleName})`,
           updatedAt: new Date().toISOString(),
         });
@@ -2025,11 +2097,11 @@ class UserWhatsAppSession {
         'SUCCESS'
       );
 
-      if (reply.shouldTransferToHuman) {
+      if (attentionEval.shouldFlag && attentionEval.logMessage) {
         await logActivity(
           this.userId,
           'AI',
-          `Condição de parada atingida para ${contactLabel}. Conversa transferida para modo Manual com alerta no Painel.`,
+          attentionEval.logMessage(contactLabel),
           'WARN'
         );
       }
@@ -2074,6 +2146,133 @@ class UserWhatsAppSession {
         'ERROR'
       );
     }
+  }
+
+  /**
+   * Conta quantas mensagens foram trocadas desde a última intervenção humana
+   * (mensagem manual enviada ou marcação de alerta como resolvido no painel).
+   */
+  private async countMessagesSinceLastHumanReview(
+    conversationId: string,
+    attentionResolvedAt?: Date | null
+  ): Promise<number> {
+    const lastHumanMsg = await prisma.message.findFirst({
+      where: {
+        conversationId,
+        senderType: 'HUMAN',
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
+
+    let cutoff: Date | null = null;
+    if (lastHumanMsg?.createdAt && attentionResolvedAt) {
+      cutoff =
+        lastHumanMsg.createdAt > attentionResolvedAt
+          ? lastHumanMsg.createdAt
+          : attentionResolvedAt;
+    } else {
+      cutoff = lastHumanMsg?.createdAt || attentionResolvedAt || null;
+    }
+
+    return prisma.message.count({
+      where: {
+        conversationId,
+        ...(cutoff ? { createdAt: { gt: cutoff } } : {}),
+      },
+    });
+  }
+
+  private async evaluatePostAiAttentionAlerts(
+    conversationId: string,
+    attentionResolvedAt: Date | null | undefined,
+    reply: {
+      shouldTransferToHuman: boolean;
+      conversationEnded: boolean;
+      conversationEndReason?: string;
+      ruleName: string;
+    },
+    settings: {
+      alertOnConversationEnd?: boolean;
+      alertOnLongConversation?: boolean;
+      longConversationMessageLimit?: number;
+      pauseAiOnLongConversation?: boolean;
+    } | null
+  ): Promise<{
+    shouldFlag: boolean;
+    shouldPauseToManual: boolean;
+    reason: string;
+    queueBadge?: string;
+    logMessage?: (contactLabel: string) => string;
+  }> {
+    const reasons: string[] = [];
+    let shouldPauseToManual = false;
+    let queueBadge: string | undefined;
+
+    if (reply.shouldTransferToHuman) {
+      reasons.push(
+        `Regra "${reply.ruleName}" redirecionou para atendimento humano.`
+      );
+      shouldPauseToManual = true;
+      queueBadge = 'Redirecionado p/ Humano';
+    }
+
+    if (settings?.alertOnLongConversation) {
+      const longLimit = Math.max(
+        4,
+        Math.min(200, settings.longConversationMessageLimit || 20)
+      );
+      const activeCount = await this.countMessagesSinceLastHumanReview(
+        conversationId,
+        attentionResolvedAt
+      );
+      if (activeCount >= longLimit) {
+        if (settings.pauseAiOnLongConversation) {
+          shouldPauseToManual = true;
+        }
+        reasons.push(
+          `Conversa longa (${activeCount} mensagens sem intervenção humana — limite: ${longLimit}).${
+            settings.pauseAiOnLongConversation
+              ? ' IA pausada automaticamente para evitar confusão.'
+              : ' Revise para evitar confusão da IA.'
+          }`
+        );
+        if (!queueBadge) {
+          queueBadge = settings.pauseAiOnLongConversation
+            ? 'Conversa longa (IA pausada)'
+            : 'Alerta: Conversa longa';
+        }
+      }
+    }
+
+    if (settings?.alertOnConversationEnd && reply.conversationEnded) {
+      reasons.push(
+        reply.conversationEndReason
+          ? `Fim de conversa identificado pela IA (${reply.conversationEndReason}) — analisar atendimento.`
+          : 'Fim de conversa identificado pela IA — analisar atendimento no painel.'
+      );
+      if (!queueBadge) {
+        queueBadge = 'Alerta: Fim de conversa';
+      }
+    }
+
+    if (reasons.length === 0) {
+      return {
+        shouldFlag: false,
+        shouldPauseToManual: false,
+        reason: '',
+      };
+    }
+
+    const joinedReason = reasons.join(' • ');
+    return {
+      shouldFlag: true,
+      shouldPauseToManual,
+      reason: joinedReason,
+      queueBadge,
+      logMessage: (contactLabel: string) =>
+        `Alerta gerado no Painel para ${contactLabel}: ${joinedReason}`,
+    };
   }
 }
 

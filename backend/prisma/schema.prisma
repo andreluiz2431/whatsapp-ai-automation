@@ -68,6 +68,10 @@ model UserSettings {
   defaultNewConversationMode String    @default("AUTO") // AUTO | MANUAL
   autoPauseOnManualSend      Boolean   @default(true)
   autoSummarizeConversations Boolean   @default(false)
+  alertOnConversationEnd     Boolean   @default(false)
+  alertOnLongConversation    Boolean   @default(false)
+  longConversationMessageLimit Int     @default(20)
+  pauseAiOnLongConversation  Boolean   @default(false)
   enableImageReading         Boolean   @default(false)
   geminiVisionModel          String    @default("")
   imageAnalysisPrompt        String    @default("Descreva a imagem de forma objetiva em português para ajudar no atendimento de WhatsApp. Extraia textos legíveis, valores, datas, códigos, comprovantes ou detalhes do produto/erro mostrados.")
@@ -158,6 +162,7 @@ model Conversation {
   needsHumanAttention  Boolean   @default(false)
   humanAttentionReason String?
   humanAttentionAt     DateTime?
+  attentionResolvedAt  DateTime?
   aiSummary            String?
   aiSummaryUpdatedAt   DateTime?
   messages             Message[]

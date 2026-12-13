@@ -395,6 +395,10 @@ export interface AppSettings {
   defaultNewConversationMode?: 'AUTO' | 'MANUAL';
   autoPauseOnManualSend: boolean;
   autoSummarizeConversations: boolean;
+  alertOnConversationEnd?: boolean;
+  alertOnLongConversation?: boolean;
+  longConversationMessageLimit?: number;
+  pauseAiOnLongConversation?: boolean;
   enableImageReading: boolean;
   geminiVisionModel: string;
   imageAnalysisPrompt: string;
