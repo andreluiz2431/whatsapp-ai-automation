@@ -216,8 +216,16 @@ async function bootstrap(): Promise<void> {
   process.on('unhandledRejection', (reason) => {
     if (isKnownNonFatalWhatsAppError(reason)) {
       const msg = reason instanceof Error ? reason.message : String(reason);
+      const originFrame =
+        reason instanceof Error && reason.stack
+          ? reason.stack
+              .split('\n')
+              .slice(1, 5)
+              .map((l) => l.trim())
+              .join(' | ')
+          : '';
       console.warn(
-        `[Server] Rejeição não fatal do WhatsApp/Baileys interceptada (servidor online): ${msg}`
+        `[Server] Rejeição não fatal do WhatsApp/Baileys interceptada (servidor online): ${msg}${originFrame ? ` [${originFrame}]` : ''}`
       );
       return;
     }

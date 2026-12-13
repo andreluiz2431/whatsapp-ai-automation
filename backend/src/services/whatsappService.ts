@@ -457,6 +457,7 @@ class UserWhatsAppSession {
     string,
     { count: number; firstAt: number; lastRepairedAt: number }
   >();
+  private preferLidForPnSends = false;
 
   constructor(userId: string) {
     this.userId = userId;
@@ -1164,81 +1165,216 @@ class UserWhatsAppSession {
     }
   }
 
-  /**
-   * Resolve o JID realmente registrado no WhatsApp para números @s.whatsapp.net
-   * (especialmente números brasileiros com/sem 9º dígito, como DDD 51).
-   */
-  private async resolveDeliverableJid(jid: string): Promise<string> {
-    if (!this.sock || !jid || !jid.endsWith('@s.whatsapp.net')) {
-      return jid;
+  private normalizeLidJid(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (trimmed.endsWith('@lid')) {
+      const bareUser = trimmed.split('@')[0]?.split(':')[0]?.replace(/\D/g, '');
+      return bareUser && bareUser.length >= 5 ? `${bareUser}@lid` : null;
     }
+    if (/^\d{5,}$/.test(trimmed)) {
+      return `${trimmed}@lid`;
+    }
+    return null;
+  }
 
-    const digits = jid.split('@')[0].replace(/\D/g, '');
-    if (!digits) return jid;
+  private hasUsableMeLid(): boolean {
+    const rawMeLid = (this.sock?.user as { lid?: string } | undefined)?.lid;
+    if (!rawMeLid || typeof rawMeLid !== 'string') return false;
+    const beforeColon = rawMeLid.split(':')[0] || '';
+    return /^\d{5,}$/.test(beforeColon);
+  }
 
-    // Monta candidatos: primeiro o número informado; se for celular BR (55 + DDD + 9 + 8 dígitos ou sem 9), tenta a variante alternativa
+  private buildBrazilianCandidates(digits: string): string[] {
     const candidates: string[] = [digits];
     if (digits.startsWith('55') && digits.length === 13 && digits[4] === '9') {
       candidates.push(`${digits.slice(0, 4)}${digits.slice(5)}`);
     } else if (digits.startsWith('55') && digits.length === 12) {
       candidates.push(`${digits.slice(0, 4)}9${digits.slice(4)}`);
     }
-
-    try {
-      const results = await Promise.race([
-        this.sock.onWhatsApp(...candidates),
-        sleep(4000).then(() => undefined),
-      ]);
-      if (Array.isArray(results) && results.length > 0) {
-        const found = results.find((r) => r?.exists && r?.jid);
-        if (found?.jid) {
-          return found.jid;
-        }
-      }
-    } catch {
-      // fallback silencioso para o JID original
-    }
-    return jid;
+    return candidates;
   }
 
-  private purgeContactSignalSession(jid: string): number {
+  /**
+   * Resolve o JID e o LID (@lid) realmente registrados no WhatsApp para números @s.whatsapp.net
+   * (incluindo variação do 9º dígito brasileiro e contas migradas para endereçamento LID).
+   */
+  private async resolveDeliverableTarget(jid: string): Promise<{
+    status: 'FOUND' | 'NOT_FOUND' | 'LOOKUP_ERROR' | 'PASSTHROUGH';
+    originalJid: string;
+    pnJid: string | null;
+    lidJid: string | null;
+    checkedCandidates: string[];
+    lookupError?: string;
+  }> {
+    if (!this.sock || !jid || !jid.endsWith('@s.whatsapp.net')) {
+      return {
+        status: 'PASSTHROUGH',
+        originalJid: jid,
+        pnJid: jid.endsWith('@s.whatsapp.net') ? jid : null,
+        lidJid: jid.endsWith('@lid') ? jid : null,
+        checkedCandidates: [],
+      };
+    }
+
+    const digits = jid.split('@')[0].replace(/\D/g, '');
+    if (!digits) {
+      return {
+        status: 'PASSTHROUGH',
+        originalJid: jid,
+        pnJid: jid,
+        lidJid: null,
+        checkedCandidates: [],
+      };
+    }
+
+    const candidates = this.buildBrazilianCandidates(digits);
+
+    try {
+      const sentinel = Symbol('timeout');
+      const results = await Promise.race([
+        this.sock.onWhatsApp(...candidates),
+        sleep(5000).then(() => sentinel),
+      ]);
+
+      if (results === sentinel) {
+        return {
+          status: 'LOOKUP_ERROR',
+          originalJid: jid,
+          pnJid: jid,
+          lidJid: null,
+          checkedCandidates: candidates,
+          lookupError: 'onWhatsApp timeout (5s)',
+        };
+      }
+
+      if (Array.isArray(results)) {
+        const found = results.find(
+          (r) => Boolean(r?.exists) && (Boolean(r?.jid) || Boolean(r?.lid))
+        );
+        if (found) {
+          return {
+            status: 'FOUND',
+            originalJid: jid,
+            pnJid: found.jid || jid,
+            lidJid: this.normalizeLidJid(found.lid),
+            checkedCandidates: candidates,
+          };
+        }
+        return {
+          status: 'NOT_FOUND',
+          originalJid: jid,
+          pnJid: null,
+          lidJid: null,
+          checkedCandidates: candidates,
+        };
+      }
+
+      return {
+        status: 'LOOKUP_ERROR',
+        originalJid: jid,
+        pnJid: jid,
+        lidJid: null,
+        checkedCandidates: candidates,
+        lookupError: 'onWhatsApp returned empty/undefined',
+      };
+    } catch (err) {
+      return {
+        status: 'LOOKUP_ERROR',
+        originalJid: jid,
+        pnJid: jid,
+        lidJid: null,
+        checkedCandidates: candidates,
+        lookupError: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private purgeContactSignalSession(jid: string, includeMeDevices = true): number {
     const senderId = jid.split('@')[0]?.split(':')[0]?.replace(/\D/g, '');
-    if (!senderId || senderId.length < 5) return 0;
     let removed = 0;
     try {
-      if (fs.existsSync(this.sessionPath)) {
-        const files = fs.readdirSync(this.sessionPath);
-        for (const file of files) {
-          if (
-            file.startsWith(`session-${senderId}.`) ||
-            file === `session-${senderId}.json`
-          ) {
-            try {
-              fs.rmSync(path.join(this.sessionPath, file), { force: true });
-              removed++;
-            } catch {
-              // ignora
+      if (senderId && senderId.length >= 5) {
+        if (fs.existsSync(this.sessionPath)) {
+          const files = fs.readdirSync(this.sessionPath);
+          for (const file of files) {
+            if (
+              file.startsWith(`session-${senderId}.`) ||
+              file === `session-${senderId}.json`
+            ) {
+              try {
+                fs.rmSync(path.join(this.sessionPath, file), { force: true });
+                removed++;
+              } catch {
+                // ignora
+              }
             }
           }
         }
+        this.signalKeyCache.deleteMatching(
+          (key) =>
+            key === `session.${senderId}` ||
+            key.startsWith(`session.${senderId}.`)
+        );
+        this.userDevicesCache.del(senderId);
       }
-      this.signalKeyCache.deleteMatching(
-        (key) =>
-          key === `session.${senderId}` ||
-          key.startsWith(`session.${senderId}.`)
-      );
-      this.userDevicesCache.del(senderId);
+
+      if (includeMeDevices) {
+        const mePhone = this.sock?.user?.id
+          ?.split('@')[0]
+          ?.split(':')[0]
+          ?.replace(/\D/g, '');
+        if (mePhone) {
+          this.userDevicesCache.del(mePhone);
+        }
+        const meLid = (this.sock?.user as { lid?: string } | undefined)?.lid
+          ?.split('@')[0]
+          ?.split(':')[0]
+          ?.replace(/\D/g, '');
+        if (meLid) {
+          this.userDevicesCache.del(meLid);
+        }
+      }
     } catch {
       // ignora
     }
     return removed;
   }
 
+  private extractErrorDiagnostic(err: unknown): {
+    message: string;
+    data: unknown;
+    statusCode: number | null;
+    stackTop: string[];
+  } {
+    const boom = err as Boom | undefined;
+    const message = err instanceof Error ? err.message : String(err);
+    const stackTop =
+      err instanceof Error && err.stack
+        ? err.stack
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
+    return {
+      message,
+      data: boom?.data ?? null,
+      statusCode: boom?.output?.statusCode ?? null,
+      stackTop,
+    };
+  }
+
   public async simulateTypingAndSend(
     jid: string,
     text: string,
     simulateTyping = true,
-    shouldCancel?: () => boolean
+    shouldCancel?: () => boolean,
+    options?: {
+      fallbackJid?: string | null;
+      onDeliveredJid?: (deliveredJid: string) => Promise<void> | void;
+    }
   ): Promise<string | null> {
     if (shouldCancel?.()) {
       throw new Error('REPLY_CANCELLED');
@@ -1247,15 +1383,67 @@ class UserWhatsAppSession {
       throw new Error('WhatsApp não está conectado.');
     }
 
-    const effectiveJid = await this.resolveDeliverableJid(jid);
+    const resolved = await this.resolveDeliverableTarget(jid);
+    const meId = this.sock.user?.id || null;
+    const meLid = (this.sock.user as { lid?: string } | undefined)?.lid || null;
+
+    if (resolved.status === 'NOT_FOUND') {
+      const digits = jid.split('@')[0].replace(/\D/g, '');
+      const notFoundMsg = `Número +${digits} não está registrado no WhatsApp (verificado com e sem o 9º dígito). Confira o DDD e os dígitos do contato.`;
+      console.warn(
+        `[WA][${this.userId}] Envio bloqueado — número não encontrado no WhatsApp:`,
+        JSON.stringify({
+          originalJid: jid,
+          checkedCandidates: resolved.checkedCandidates,
+          meId,
+          meLid,
+        })
+      );
+      const err = new Error(notFoundMsg) as Error & {
+        diagnostic?: Record<string, unknown>;
+      };
+      err.diagnostic = {
+        reason: 'NUMBER_NOT_ON_WHATSAPP',
+        originalJid: jid,
+        checkedCandidates: resolved.checkedCandidates,
+        meId,
+        meLid,
+      };
+      throw err;
+    }
+
+    const canUseLid = this.hasUsableMeLid();
+    const rawTargets: Array<string | null | undefined> = [];
+
+    if (resolved.status === 'FOUND') {
+      if (this.preferLidForPnSends && resolved.lidJid && canUseLid) {
+        rawTargets.push(resolved.lidJid, resolved.pnJid);
+      } else if (resolved.lidJid && canUseLid) {
+        rawTargets.push(resolved.pnJid, resolved.lidJid);
+      } else {
+        rawTargets.push(resolved.pnJid);
+      }
+    } else if (resolved.status === 'LOOKUP_ERROR') {
+      rawTargets.push(jid);
+      for (const candidate of resolved.checkedCandidates) {
+        rawTargets.push(`${candidate}@s.whatsapp.net`);
+      }
+    } else {
+      rawTargets.push(jid, options?.fallbackJid);
+    }
+
+    const targetQueue = Array.from(
+      new Set(rawTargets.filter((t): t is string => Boolean(t && t.trim())))
+    );
+    const primaryTarget = targetQueue[0] || jid;
 
     if (simulateTyping) {
       try {
         // Timeout de segurança para presenceSubscribe nunca travar envio em contas Business/@lid
         await Promise.race([
           (async () => {
-            await this.sock!.presenceSubscribe(effectiveJid);
-            await this.sock!.sendPresenceUpdate('composing', effectiveJid);
+            await this.sock!.presenceSubscribe(primaryTarget);
+            await this.sock!.sendPresenceUpdate('composing', primaryTarget);
           })(),
           sleep(2000),
         ]);
@@ -1264,7 +1452,7 @@ class UserWhatsAppSession {
         while (Date.now() < deadline) {
           if (shouldCancel?.()) {
             await Promise.race([
-              this.sock.sendPresenceUpdate('paused', effectiveJid),
+              this.sock.sendPresenceUpdate('paused', primaryTarget),
               sleep(800),
             ]);
             throw new Error('REPLY_CANCELLED');
@@ -1272,7 +1460,7 @@ class UserWhatsAppSession {
           await sleep(Math.min(250, deadline - Date.now()));
         }
         await Promise.race([
-          this.sock.sendPresenceUpdate('paused', effectiveJid),
+          this.sock.sendPresenceUpdate('paused', primaryTarget),
           sleep(1500),
         ]);
       } catch (err) {
@@ -1287,41 +1475,134 @@ class UserWhatsAppSession {
       throw new Error('REPLY_CANCELLED');
     }
 
-    let sent;
-    try {
-      sent = await this.sock.sendMessage(effectiveJid, { text });
-    } catch (firstErr) {
-      const msg =
-        firstErr instanceof Error ? firstErr.message : String(firstErr);
-      const lower = msg.toLowerCase();
-      const shouldRetry =
-        lower.includes('bad-request') ||
-        lower.includes('bad mac') ||
-        lower.includes('messagecountererror') ||
-        lower.includes('no sessions') ||
-        lower.includes('session');
+    const attempts: Array<{
+      target: string;
+      phase: 'initial' | 'fallback' | 'retry-after-purge';
+      error: ReturnType<UserWhatsAppSession['extractErrorDiagnostic']>;
+    }> = [];
 
-      if (!shouldRetry || !this.sock || this.status !== 'CONNECTED') {
-        console.error(
-          `[WA][${this.userId}] Falha ao enviar mensagem para ${effectiveJid} (original: ${jid}):`,
-          msg
-        );
-        throw firstErr;
+    let sent: Awaited<ReturnType<WASocket['sendMessage']>> | undefined;
+    let deliveredJid = primaryTarget;
+    let lastError: unknown = null;
+    let sawBadRequestOnPn = false;
+
+    for (let idx = 0; idx < targetQueue.length; idx++) {
+      const target = targetQueue[idx];
+      if (!this.sock || this.status !== 'CONNECTED') {
+        throw new Error('WhatsApp não está conectado.');
       }
 
-      const purged = this.purgeContactSignalSession(effectiveJid);
-      console.warn(
-        `[WA][${this.userId}] Erro "${msg}" ao enviar para ${effectiveJid}. Limpas ${purged} chave(s) Signal do contato — tentando reenviar...`
-      );
-      await sleep(350);
       try {
-        sent = await this.sock.sendMessage(effectiveJid, { text });
-      } catch (secondErr) {
-        console.error(
-          `[WA][${this.userId}] Falha definitiva no reenvio para ${effectiveJid}:`,
-          secondErr instanceof Error ? secondErr.message : secondErr
+        sent = await this.sock.sendMessage(target, { text });
+        deliveredJid = target;
+        if (
+          sawBadRequestOnPn &&
+          target.endsWith('@lid') &&
+          !this.preferLidForPnSends
+        ) {
+          this.preferLidForPnSends = true;
+          console.log(
+            `[WA][${this.userId}] Fallback via LID (${target}) funcionou após bad-request em ${jid} — ativando preferência LID para esta conta.`
+          );
+        }
+        break;
+      } catch (err) {
+        lastError = err;
+        const diag = this.extractErrorDiagnostic(err);
+        attempts.push({
+          target,
+          phase: idx === 0 ? 'initial' : 'fallback',
+          error: diag,
+        });
+
+        const lower = diag.message.toLowerCase();
+        const isRecoverable =
+          lower.includes('bad-request') ||
+          lower.includes('bad mac') ||
+          lower.includes('messagecountererror') ||
+          lower.includes('no sessions') ||
+          lower.includes('session');
+
+        if (lower.includes('bad-request') && target.endsWith('@s.whatsapp.net')) {
+          sawBadRequestOnPn = true;
+        }
+
+        if (!isRecoverable || !this.sock || this.status !== 'CONNECTED') {
+          break;
+        }
+
+        const purged = this.purgeContactSignalSession(target, true);
+        const hasNextTarget = idx + 1 < targetQueue.length;
+
+        console.warn(
+          `[WA][${this.userId}] Erro "${diag.message}" ao enviar para ${target} (purged=${purged}, nextTarget=${hasNextTarget ? targetQueue[idx + 1] : 'retry-same'}).`,
+          JSON.stringify({
+            originalJid: jid,
+            resolvedStatus: resolved.status,
+            resolvedPn: resolved.pnJid,
+            resolvedLid: resolved.lidJid,
+            meId,
+            meLid,
+            errData: diag.data,
+            stackTop: diag.stackTop.slice(0, 3),
+          })
         );
-        throw secondErr;
+
+        if (hasNextTarget) {
+          await sleep(200);
+          continue;
+        }
+
+        // Último alvo da fila: faz uma tentativa extra após limpeza de sessão Signal e cache de dispositivos
+        await sleep(350);
+        try {
+          sent = await this.sock.sendMessage(target, { text });
+          deliveredJid = target;
+          break;
+        } catch (retryErr) {
+          lastError = retryErr;
+          attempts.push({
+            target,
+            phase: 'retry-after-purge',
+            error: this.extractErrorDiagnostic(retryErr),
+          });
+        }
+      }
+    }
+
+    if (!sent) {
+      const lastDiag = this.extractErrorDiagnostic(lastError);
+      const diagnosticPayload = {
+        originalJid: jid,
+        resolved,
+        targetQueue,
+        preferLidForPnSends: this.preferLidForPnSends,
+        canUseLid,
+        meId,
+        meLid,
+        attempts,
+      };
+      console.error(
+        `[WA][${this.userId}] Falha definitiva no envio para ${jid}:`,
+        JSON.stringify(diagnosticPayload)
+      );
+
+      const finalMsg = lastDiag.message.toLowerCase().includes('bad-request')
+        ? `WhatsApp recusou o envio (bad-request) para ${jid.split('@')[0]}. Verifique se o número possui WhatsApp ativo; se o problema ocorrer com vários contatos, clique em "Reparar Criptografia" ou reconecte o WhatsApp na aba Conexão.`
+        : lastDiag.message;
+
+      const wrapped = new Error(finalMsg) as Error & {
+        diagnostic?: Record<string, unknown>;
+      };
+      wrapped.diagnostic = diagnosticPayload;
+      throw wrapped;
+    }
+
+    if (options?.onDeliveredJid) {
+      try {
+        await options.onDeliveredJid(deliveredJid);
+      } catch {
+        // best-effort
       }
     }
 
@@ -1348,10 +1629,30 @@ class UserWhatsAppSession {
     }
 
     const targetJid = conversation.contact.replyJid || conversation.contact.jid;
+    const fallbackJid =
+      conversation.contact.replyJid &&
+      conversation.contact.replyJid !== conversation.contact.jid
+        ? conversation.contact.jid
+        : null;
+
     const waMessageId = await this.simulateTypingAndSend(
       targetJid,
       body,
-      false
+      false,
+      undefined,
+      {
+        fallbackJid,
+        onDeliveredJid: async (deliveredJid) => {
+          if (deliveredJid && deliveredJid !== conversation.contact.replyJid) {
+            await prisma.contact
+              .update({
+                where: { id: conversation.contact.id },
+                data: { replyJid: deliveredJid },
+              })
+              .catch(() => {});
+          }
+        },
+      }
     );
 
     const message = await prisma.message.create({

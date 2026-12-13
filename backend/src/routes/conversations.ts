@@ -152,6 +152,8 @@ conversationsRouter.post('/start', rejectTeamAgent, async (req, res) => {
     res.status(201).json(conversation);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    const diagnostic = (err as { diagnostic?: Record<string, unknown> })
+      ?.diagnostic;
     console.error(
       `[Conversations][POST /start] Erro ao iniciar conversa (${req.user?.id}):`,
       errMsg
@@ -162,7 +164,12 @@ conversationsRouter.post('/start', rejectTeamAgent, async (req, res) => {
         'WHATSAPP',
         `Falha ao iniciar conversa/enviar mensagem (${req.body?.phone || 'número não informado'}): ${errMsg}`,
         'ERROR',
-        { route: 'POST /api/conversations/start', actor: req.user.email }
+        {
+          route: 'POST /api/conversations/start',
+          actor: req.user.email,
+          phone: req.body?.phone || null,
+          ...(diagnostic ? { diagnostic } : {}),
+        }
       ).catch(() => {});
     }
     res.status(500).json({
@@ -734,6 +741,8 @@ conversationsRouter.post('/:id/send', async (req, res) => {
     res.json(result);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    const diagnostic = (err as { diagnostic?: Record<string, unknown> })
+      ?.diagnostic;
     console.error(
       `[Conversations][POST /:id/send] Erro ao enviar mensagem (${req.params.id}):`,
       errMsg
@@ -748,6 +757,7 @@ conversationsRouter.post('/:id/send', async (req, res) => {
           route: 'POST /api/conversations/:id/send',
           conversationId: req.params.id,
           actor: req.user.email,
+          ...(diagnostic ? { diagnostic } : {}),
         }
       ).catch(() => {});
     }
