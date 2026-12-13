@@ -12,8 +12,10 @@ import { calendarRouter, handleCalendarOAuthCallback } from './routes/calendar';
 import { campaignsRouter } from './routes/campaigns';
 import { conversationsRouter } from './routes/conversations';
 import { dashboardRouter } from './routes/dashboard';
+import { pipelineRouter } from './routes/pipeline';
 import { rulesRouter } from './routes/rules';
 import { settingsRouter } from './routes/settings';
+import { teamRouter } from './routes/team';
 import { trainingRouter } from './routes/training';
 import { whatsappRouter } from './routes/whatsapp';
 import { getUserRoom, setSocketServer } from './services/activityLog';
@@ -21,6 +23,7 @@ import { getAiUsageSummary } from './services/aiService';
 import {
   extractTokenFromHeaders,
   getUserAccessBlockReason,
+  rejectTeamAgent,
   requireAdmin,
   requireAuth,
   requireModule,
@@ -94,7 +97,8 @@ async function bootstrap(): Promise<void> {
         next(new Error('UNAUTHORIZED'));
         return;
       }
-      socket.data.userId = user.id;
+      socket.data.userId = user.workspaceOwnerId || user.id;
+      socket.data.isTeamAgent = Boolean(user.isTeamAgent);
       next();
     } catch {
       next(new Error('UNAUTHORIZED'));
@@ -105,20 +109,26 @@ async function bootstrap(): Promise<void> {
 
   io.on('connection', async (socket) => {
     const userId = socket.data.userId as string;
+    const isTeamAgent = Boolean(socket.data.isTeamAgent);
     await socket.join(getUserRoom(userId));
 
     const state = await whatsappManager.getSession(userId).getState();
-    socket.emit('whatsapp:status', state);
-    if (state.qrDataUrl) {
-      socket.emit('whatsapp:qr', { qrDataUrl: state.qrDataUrl });
-    }
     socket.emit(
-      'campaign:runtime',
-      campaignQueueManager.getRunner(userId).getRuntimeState()
+      'whatsapp:status',
+      isTeamAgent ? { ...state, qrDataUrl: null } : state
     );
-    getAiUsageSummary(userId)
-      .then((usage) => socket.emit('ai:usage', usage))
-      .catch(() => {});
+    if (!isTeamAgent) {
+      if (state.qrDataUrl) {
+        socket.emit('whatsapp:qr', { qrDataUrl: state.qrDataUrl });
+      }
+      socket.emit(
+        'campaign:runtime',
+        campaignQueueManager.getRunner(userId).getRuntimeState()
+      );
+      getAiUsageSummary(userId)
+        .then((usage) => socket.emit('ai:usage', usage))
+        .catch(() => {});
+    }
   });
 
   // Endpoints públicos mínimos
@@ -130,16 +140,18 @@ async function bootstrap(): Promise<void> {
     void handleCalendarOAuthCallback(req, res);
   });
 
-  // Todas as demais rotas exigem usuário autenticado e isolam dados por userId
+  // Todas as demais rotas exigem usuário autenticado e isolam dados por workspaceOwnerId
   app.use('/api/admin', requireAuth, requireAdmin, adminRouter);
   app.use('/api/whatsapp', requireAuth, whatsappRouter);
   app.use('/api/dashboard', requireAuth, dashboardRouter);
   app.use('/api/conversations', requireAuth, requireModule('conversations'), conversationsRouter);
-  app.use('/api/rules', requireAuth, requireModule('rules'), rulesRouter);
-  app.use('/api/campaigns', requireAuth, requireModule('campaigns'), campaignsRouter);
-  app.use('/api/calendar', requireAuth, requireModule('calendar'), calendarRouter);
-  app.use('/api/settings', requireAuth, settingsRouter);
-  app.use('/api/training', requireAuth, requireModule('training'), trainingRouter);
+  app.use('/api/pipeline', requireAuth, requireModule('pipeline'), pipelineRouter);
+  app.use('/api/team', requireAuth, teamRouter);
+  app.use('/api/rules', requireAuth, rejectTeamAgent, requireModule('rules'), rulesRouter);
+  app.use('/api/campaigns', requireAuth, rejectTeamAgent, requireModule('campaigns'), campaignsRouter);
+  app.use('/api/calendar', requireAuth, rejectTeamAgent, requireModule('calendar'), calendarRouter);
+  app.use('/api/settings', requireAuth, rejectTeamAgent, settingsRouter);
+  app.use('/api/training', requireAuth, rejectTeamAgent, requireModule('training'), trainingRouter);
 
   // Serve o frontend compilado em produção (Railway single-service deploy)
   const frontendDist = path.resolve(__dirname, '../../frontend/dist');

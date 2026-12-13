@@ -6,6 +6,7 @@ export interface UserModulePermissions {
   vision: boolean;
   audio: boolean;
   calendar: boolean;
+  pipeline: boolean;
 }
 
 export type UserRole = 'ADMIN' | 'USER';
@@ -24,10 +25,22 @@ export interface AuthUser {
   plan: UserPlan;
   licenseStatus: LicenseStatus;
   licenseExpiresAt: string | null;
+  cnpj?: string | null;
+  companyName?: string | null;
+  multiAgentEnabled?: boolean;
+  isTeamAgent?: boolean;
+  workspaceOwnerId?: string;
+  workspaceCompanyName?: string | null;
+  teamMemberId?: string | null;
+  teamAccessScope?: 'ALL' | 'SELECTED' | null;
+  teamCanViewPipeline?: boolean;
+  teamRoleTitle?: string | null;
   permissions: UserModulePermissions;
 }
 
 export interface AdminUserRecord extends AuthUser {
+  cnpjFormatted?: string | null;
+  teamMembersCount?: number;
   adminNotes: string | null;
   createdAt: string;
   lastLoginAt: string | null;
@@ -163,6 +176,7 @@ export interface HumanAttentionAlert {
   lastMessagePreview: string | null;
   since: string;
   unreadCount: number;
+  assignedToName?: string | null;
 }
 
 export interface DashboardOverview {
@@ -252,6 +266,16 @@ export interface Conversation {
   needsHumanAttention?: boolean;
   humanAttentionReason?: string | null;
   humanAttentionAt?: string | null;
+  assignedToUserId?: string | null;
+  assignedToName?: string | null;
+  pipelineCard?: {
+    id: string;
+    pipelineId: string;
+    stageId: string;
+    stageName: string;
+    stageColor: string;
+    slaDueAt: string | null;
+  } | null;
   aiSummary: string | null;
   aiSummaryUpdatedAt: string | null;
 }
@@ -261,6 +285,8 @@ export interface Message {
   conversationId: string;
   direction: 'INBOUND' | 'OUTBOUND';
   senderType: 'CONTACT' | 'AI' | 'HUMAN' | 'CAMPAIGN';
+  senderUserId?: string | null;
+  senderName?: string | null;
   body: string;
   mediaType?: string | null;
   imageAnalysis?: string | null;
@@ -513,4 +539,146 @@ export interface CalendarOverviewResponse {
     lastMessagePreview: string | null;
     lastMessageAt: string;
   }>;
+}
+
+export interface WorkspaceAgentOption {
+  userId: string | null;
+  teamMemberId: string | null;
+  name: string;
+  email: string;
+  roleTitle: string;
+  isOwner: boolean;
+  avatarUrl: string | null;
+  accessScope: 'ALL' | 'SELECTED';
+  linked: boolean;
+}
+
+export interface TeamMemberRecord {
+  id: string;
+  email: string;
+  name: string;
+  roleTitle: string;
+  accessScope: 'ALL' | 'SELECTED';
+  canViewPipeline: boolean;
+  isActive: boolean;
+  memberUserId: string | null;
+  linked: boolean;
+  avatarUrl: string | null;
+  lastLoginAt: string | null;
+  assignedConversationIds: string[];
+  createdAt: string;
+}
+
+export interface TeamOverviewResponse {
+  company: {
+    cnpj: string;
+    cnpjFormatted: string;
+    companyName: string;
+    hasValidCnpj: boolean;
+    multiAgentEnabled: boolean;
+    canManageTeam: boolean;
+  };
+  summary: {
+    totalMembers: number;
+    activeMembers: number;
+    linkedMembers: number;
+    totalConversations: number;
+  };
+  members: TeamMemberRecord[];
+}
+
+export type PipelineFieldType =
+  | 'TEXT'
+  | 'NUMBER'
+  | 'CURRENCY'
+  | 'DATE'
+  | 'SELECT'
+  | 'BOOLEAN';
+
+export type PipelineCardPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+
+export interface PipelineStageItem {
+  id: string;
+  pipelineId: string;
+  name: string;
+  color: string;
+  position: number;
+  slaHours: number | null;
+}
+
+export interface PipelineCustomFieldItem {
+  id: string;
+  pipelineId: string;
+  name: string;
+  fieldType: PipelineFieldType;
+  options: string[];
+  isRequired: boolean;
+  position: number;
+}
+
+export interface PipelineFunnelItem {
+  id: string;
+  name: string;
+  description: string;
+  isDefault: boolean;
+  cardsCount?: number;
+  stages: PipelineStageItem[];
+  customFields: PipelineCustomFieldItem[];
+  createdAt?: string;
+}
+
+export interface PipelineCardTaskItem {
+  id: string;
+  cardId: string;
+  title: string;
+  isDone: boolean;
+  dueAt: string | null;
+  assignedToName: string | null;
+  createdAt: string;
+}
+
+export interface PipelineCardAttachmentItem {
+  id: string;
+  cardId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedByName: string | null;
+  createdAt: string;
+}
+
+export interface PipelineCardItem {
+  id: string;
+  pipelineId: string;
+  stageId: string;
+  conversationId: string | null;
+  title: string;
+  description: string;
+  priority: PipelineCardPriority;
+  valueAmount: number | null;
+  position: number;
+  slaDueAt: string | null;
+  stageEnteredAt: string;
+  assignedToUserId: string | null;
+  assignedToName: string | null;
+  customFields: Record<string, unknown>;
+  conversation: {
+    id: string;
+    mode: string;
+    needsHumanAttention: boolean;
+    unreadCount: number;
+    lastMessagePreview: string | null;
+    lastMessageAt: string;
+    contactName: string;
+    contactPhone: string;
+  } | null;
+  tasks: PipelineCardTaskItem[];
+  attachments: PipelineCardAttachmentItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PipelineBoardResponse {
+  funnel: PipelineFunnelItem;
+  cards: PipelineCardItem[];
 }

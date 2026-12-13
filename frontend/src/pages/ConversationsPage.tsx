@@ -12,6 +12,7 @@ import {
   Clock,
   Eye,
   FileText,
+  Kanban,
   Loader2,
   Megaphone,
   MessageSquarePlus,
@@ -41,10 +42,12 @@ import { socket } from '../lib/socket';
 import {
   AiReplyQueueItem,
   AiRule,
+  AuthUser,
   Conversation,
   Message,
   Tag,
   WhatsAppState,
+  WorkspaceAgentOption,
 } from '../types';
 
 function parseNumbersPreview(rawText: string): Array<{ phone: string; name: string }> {
@@ -100,23 +103,34 @@ function parseNumbersPreview(rawText: string): Array<{ phone: string; name: stri
 }
 
 interface Props {
+  user: AuthUser;
   waState: WhatsAppState;
   onUnreadChange: () => void;
   initialConversationId?: string | null;
   onConsumedInitialConversation?: () => void;
   canUseCalendar?: boolean;
+  canUsePipeline?: boolean;
   onOpenCalendar?: () => void;
+  onOpenPipeline?: () => void;
 }
 
 export function ConversationsPage({
+  user,
   waState,
   onUnreadChange,
   initialConversationId,
   onConsumedInitialConversation,
   canUseCalendar = false,
+  canUsePipeline = false,
   onOpenCalendar,
+  onOpenPipeline,
 }: Props) {
+  const isAgent = Boolean(user.isTeamAgent);
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [workspaceAgents, setWorkspaceAgents] = useState<WorkspaceAgentOption[]>([]);
+  const [multiAgentActive, setMultiAgentActive] = useState(false);
+  const [assigningConv, setAssigningConv] = useState(false);
+  const [creatingPipelineCard, setCreatingPipelineCard] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [replyQueue, setReplyQueue] = useState<AiReplyQueueItem[]>([]);
@@ -189,12 +203,75 @@ export function ConversationsPage({
   };
 
   const loadMeta = async () => {
+    if (isAgent) return;
     try {
       const data = await api.get<{ rules: AiRule[]; tags: Tag[] }>('/rules');
       setAllTags(data.tags);
       setAllRules(data.rules);
     } catch {
       // ignora
+    }
+  };
+
+  const loadWorkspaceAgents = async () => {
+    try {
+      const data = await api.get<{
+        multiAgentEnabled: boolean;
+        agents: WorkspaceAgentOption[];
+      }>('/team/agents');
+      setWorkspaceAgents(data.agents || []);
+      setMultiAgentActive(Boolean(data.multiAgentEnabled));
+    } catch {
+      // ignora
+    }
+  };
+
+  const handleAssignConversation = async (agentEmailOrEmpty: string) => {
+    if (!selectedConv) return;
+    setAssigningConv(true);
+    try {
+      const chosen = workspaceAgents.find((a) => a.email === agentEmailOrEmpty);
+      const updated = await api.patch<Conversation>(
+        `/conversations/${selectedConv.id}/assign`,
+        chosen
+          ? {
+              assignedToUserId: chosen.userId,
+              teamMemberId: chosen.teamMemberId,
+            }
+          : { assignedToUserId: null, teamMemberId: null }
+      );
+      setConversations((prev) =>
+        prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c))
+      );
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Erro ao atribuir conversa.');
+    } finally {
+      setAssigningConv(false);
+    }
+  };
+
+  const handleOpenOrSendToPipeline = async () => {
+    if (!selectedConv || !onOpenPipeline) return;
+    if (selectedConv.pipelineCard) {
+      onOpenPipeline();
+      return;
+    }
+    setCreatingPipelineCard(true);
+    try {
+      await api.post('/pipeline/cards', {
+        conversationId: selectedConv.id,
+        title: selectedConv.contact.name || selectedConv.contact.phone,
+      });
+      await loadConversations();
+      onOpenPipeline();
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao adicionar conversa ao Pipeline.'
+      );
+    } finally {
+      setCreatingPipelineCard(false);
     }
   };
 
@@ -213,6 +290,7 @@ export function ConversationsPage({
     void loadConversations();
     void loadMeta();
     void loadReplyQueue();
+    void loadWorkspaceAgents();
   }, []);
 
   useEffect(() => {
@@ -984,23 +1062,25 @@ export function ConversationsPage({
         <div className="shrink-0 space-y-2.5 border-b border-slate-800 p-3 sm:space-y-3 sm:p-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-bold text-white">Conversas</h2>
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => setShowImportModal(true)}
-                title="Importar números em massa (.csv/.txt) ou conversa antiga do WhatsApp"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-              >
-                <Upload className="h-3.5 w-3.5 text-emerald-400" />
-                Importar
-              </button>
-              <button
-                onClick={() => setShowNewModal(true)}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
-              >
-                <MessageSquarePlus className="h-3.5 w-3.5" />
-                Novo
-              </button>
-            </div>
+            {!isAgent && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setShowImportModal(true)}
+                  title="Importar números em massa (.csv/.txt) ou conversa antiga do WhatsApp"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  <Upload className="h-3.5 w-3.5 text-emerald-400" />
+                  Importar
+                </button>
+                <button
+                  onClick={() => setShowNewModal(true)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  Novo
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="relative">
@@ -1013,36 +1093,37 @@ export function ConversationsPage({
             />
           </div>
 
-          {/* Controle de Seleção em Massa */}
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectionMode((prev) => {
-                  if (prev) setSelectedBulkIds([]);
-                  return !prev;
-                });
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                selectionMode
-                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
-                  : 'border border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <CheckSquare className="h-3.5 w-3.5" />
-              {selectionMode ? 'Sair da Seleção' : 'Selecionar Conversas'}
-            </button>
-
-            {selectionMode && filtered.length > 0 && (
+          {/* Controle de Seleção em Massa (somente dono) */}
+          {!isAgent && (
+            <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  const filteredIds = filtered.map((c) => c.id);
-                  const allSelected = filteredIds.every((id) =>
-                    selectedBulkIds.includes(id)
-                  );
-                  setSelectedBulkIds(allSelected ? [] : filteredIds);
+                  setSelectionMode((prev) => {
+                    if (prev) setSelectedBulkIds([]);
+                    return !prev;
+                  });
                 }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                  selectionMode
+                    ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                    : 'border border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                {selectionMode ? 'Sair da Seleção' : 'Selecionar Conversas'}
+              </button>
+
+              {selectionMode && filtered.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const filteredIds = filtered.map((c) => c.id);
+                    const allSelected = filteredIds.every((id) =>
+                      selectedBulkIds.includes(id)
+                    );
+                    setSelectedBulkIds(allSelected ? [] : filteredIds);
+                  }}
                 className="text-[11px] font-medium text-emerald-400 hover:text-emerald-300"
               >
                 {filtered.every((c) => selectedBulkIds.includes(c.id))
@@ -1051,6 +1132,7 @@ export function ConversationsPage({
               </button>
             )}
           </div>
+          )}
 
           {selectionMode && (
             <div className="space-y-2 rounded-xl border border-emerald-500/25 bg-slate-950/90 p-2.5">
@@ -1173,6 +1255,22 @@ export function ConversationsPage({
                           <BellRing className="h-2.5 w-2.5" /> Atenção Humana
                         </span>
                       )}
+                      {conv.assignedToName && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
+                          <Users className="h-2.5 w-2.5" /> {conv.assignedToName}
+                        </span>
+                      )}
+                      {conv.pipelineCard && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-200"
+                        >
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: conv.pipelineCard.stageColor }}
+                          />
+                          {conv.pipelineCard.stageName}
+                        </span>
+                      )}
                       {(conv.contact.tags || []).slice(0, 2).map(({ tag }) => (
                         <span
                           key={tag.id}
@@ -1269,14 +1367,16 @@ export function ConversationsPage({
                           {selectedConv.contact.name ||
                             selectedConv.contact.phone}
                         </h3>
-                        <button
-                          type="button"
-                          onClick={handleStartEditContactName}
-                          title="Editar nome do contato"
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-800 hover:text-emerald-300"
-                        >
-                          <Pencil className="h-3 w-3" />
-                        </button>
+                        {!isAgent && (
+                          <button
+                            type="button"
+                            onClick={handleStartEditContactName}
+                            title="Editar nome do contato"
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-800 hover:text-emerald-300"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        )}
                       </div>
                     )}
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400">
@@ -1342,44 +1442,102 @@ export function ConversationsPage({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:gap-2 sm:overflow-visible sm:pb-0">
-                <button
-                  onClick={() => setShowTagsPanel((v) => !v)}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 sm:px-3 sm:text-xs"
-                >
-                  <TagIcon className="h-3.5 w-3.5" />
-                  <span>Tags / Fluxo</span>
-                </button>
-
-                <button
-                  onClick={handleAiReplyNow}
-                  disabled={aiReplying || waState.status === 'DISCONNECTED'}
-                  title="Gera e envia imediatamente uma resposta da IA para a última mensagem deste chat"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 text-[11px] font-medium text-violet-300 hover:bg-violet-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
-                >
-                  <Bot className="h-3.5 w-3.5" />
-                  {aiReplying ? 'Respondendo...' : 'Responder IA'}
-                </button>
-
-                {canUseCalendar && (
-                  <button
-                    onClick={() => void handleDetectCalendarEvent()}
-                    disabled={detectingCalendar}
-                    title="Analisa esta conversa com IA e cria uma sugestão de evento na Agenda Google para você aprovar"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
+                {(multiAgentActive || workspaceAgents.length > 1) && (
+                  <select
+                    disabled={assigningConv}
+                    value={
+                      workspaceAgents.find(
+                        (a) =>
+                          (selectedConv.assignedToUserId &&
+                            a.userId === selectedConv.assignedToUserId) ||
+                          (selectedConv.assignedToName &&
+                            a.name === selectedConv.assignedToName)
+                      )?.email || ''
+                    }
+                    onChange={(e) => void handleAssignConversation(e.target.value)}
+                    title="Responsável pelo atendimento (equipe compartilhada)"
+                    className="shrink-0 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1.5 text-[11px] font-medium text-indigo-200 outline-none focus:border-indigo-400 sm:text-xs"
                   >
-                    <CalendarPlus className="h-3.5 w-3.5" />
-                    {detectingCalendar ? 'Detectando...' : 'Agendar'}
+                    <option value="" className="bg-slate-900 text-slate-300">
+                      Fila Geral (Sem resp.)
+                    </option>
+                    {workspaceAgents.map((a) => (
+                      <option
+                        key={a.email}
+                        value={a.email}
+                        className="bg-slate-900 text-white"
+                      >
+                        Resp.: {a.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {canUsePipeline && onOpenPipeline && (
+                  <button
+                    type="button"
+                    disabled={creatingPipelineCard}
+                    onClick={() => void handleOpenOrSendToPipeline()}
+                    title={
+                      selectedConv.pipelineCard
+                        ? `Abrir no Pipeline (estágio: ${selectedConv.pipelineCard.stageName})`
+                        : 'Adicionar esta conversa ao Pipeline Kanban'
+                    }
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
+                  >
+                    <Kanban className="h-3.5 w-3.5" />
+                    <span>
+                      {creatingPipelineCard
+                        ? 'Adicionando...'
+                        : selectedConv.pipelineCard
+                          ? selectedConv.pipelineCard.stageName
+                          : '+ Pipeline'}
+                    </span>
                   </button>
                 )}
 
-                <button
-                  onClick={handleSummarize}
-                  disabled={summarizing}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {summarizing ? 'Resumindo...' : 'Resumo IA'}
-                </button>
+                {!isAgent && (
+                  <>
+                    <button
+                      onClick={() => setShowTagsPanel((v) => !v)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 sm:px-3 sm:text-xs"
+                    >
+                      <TagIcon className="h-3.5 w-3.5" />
+                      <span>Tags / Fluxo</span>
+                    </button>
+
+                    <button
+                      onClick={handleAiReplyNow}
+                      disabled={aiReplying || waState.status === 'DISCONNECTED'}
+                      title="Gera e envia imediatamente uma resposta da IA para a última mensagem deste chat"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 text-[11px] font-medium text-violet-300 hover:bg-violet-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                      {aiReplying ? 'Respondendo...' : 'Responder IA'}
+                    </button>
+
+                    {canUseCalendar && (
+                      <button
+                        onClick={() => void handleDetectCalendarEvent()}
+                        disabled={detectingCalendar}
+                        title="Analisa esta conversa com IA e cria uma sugestão de evento na Agenda Google para você aprovar"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
+                      >
+                        <CalendarPlus className="h-3.5 w-3.5" />
+                        {detectingCalendar ? 'Detectando...' : 'Agendar'}
+                      </button>
+                    )}
+
+                    <button
+                      onClick={handleSummarize}
+                      disabled={summarizing}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {summarizing ? 'Resumindo...' : 'Resumo IA'}
+                    </button>
+                  </>
+                )}
 
                 {/* Switch Automático vs Manual */}
                 <button
@@ -1534,7 +1692,10 @@ export function ConversationsPage({
                         )}
                         {msg.senderType === 'HUMAN' && (
                           <>
-                            <User className="h-3 w-3 text-sky-400" /> Você (Manual)
+                            <User className="h-3 w-3 text-sky-400" />{' '}
+                            {msg.senderName
+                              ? `${msg.senderName} (Manual)`
+                              : 'Você (Manual)'}
                           </>
                         )}
                         {msg.senderType === 'CAMPAIGN' && (

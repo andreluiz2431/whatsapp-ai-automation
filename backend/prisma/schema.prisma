@@ -20,7 +20,10 @@ model User {
   plan             String         @default("FREE") // FREE | TRIAL | PRO | ENTERPRISE
   licenseStatus    String         @default("ACTIVE") // ACTIVE | TRIAL | EXPIRED | SUSPENDED
   licenseExpiresAt DateTime?
-  permissionsJson      String                    @default("{\"conversations\":true,\"rules\":true,\"training\":true,\"campaigns\":true,\"vision\":true,\"audio\":true,\"calendar\":true}")
+  cnpj                 String?                   @unique
+  companyName          String?
+  multiAgentEnabled    Boolean                   @default(false)
+  permissionsJson      String                    @default("{\"conversations\":true,\"rules\":true,\"training\":true,\"campaigns\":true,\"vision\":true,\"audio\":true,\"calendar\":true,\"pipeline\":true}")
   adminNotes           String?
   lastLoginAt          DateTime?
   settings             UserSettings?
@@ -34,6 +37,9 @@ model User {
   activityLogs         ActivityLog[]
   googleCalendarConfig GoogleCalendarConfig?
   calendarSuggestions  CalendarEventSuggestion[]
+  teamMembers          TeamMember[]              @relation("TeamOwner")
+  teamMemberships      TeamMember[]              @relation("TeamAgentUser")
+  pipelines            Pipeline[]
   createdAt            DateTime                  @default(now())
   updatedAt            DateTime                  @updatedAt
 }
@@ -43,7 +49,7 @@ model SystemConfig {
   requireAdminApproval   Boolean  @default(false)
   defaultNewUserPlan     String   @default("FREE")
   defaultTrialDays       Int      @default(0)
-  defaultPermissionsJson String   @default("{\"conversations\":true,\"rules\":true,\"training\":true,\"campaigns\":true,\"vision\":true,\"audio\":true,\"calendar\":true}")
+  defaultPermissionsJson String   @default("{\"conversations\":true,\"rules\":true,\"training\":true,\"campaigns\":true,\"vision\":true,\"audio\":true,\"calendar\":true,\"pipeline\":true}")
   updatedAt              DateTime @updatedAt
 }
 
@@ -163,10 +169,14 @@ model Conversation {
   humanAttentionReason String?
   humanAttentionAt     DateTime?
   attentionResolvedAt  DateTime?
+  assignedToUserId     String?
+  assignedToName       String?
   aiSummary            String?
   aiSummaryUpdatedAt   DateTime?
   messages             Message[]
   calendarSuggestions  CalendarEventSuggestion[]
+  teamAssignments      TeamMemberConversation[]
+  pipelineCards        PipelineCard[]
   createdAt            DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
@@ -180,6 +190,8 @@ model Message {
   waMessageId    String?
   direction      String       // INBOUND | OUTBOUND
   senderType     String       // CONTACT | AI | HUMAN | CAMPAIGN
+  senderUserId   String?
+  senderName     String?
   body            String
   mediaType       String?      // image | audio | null
   imageAnalysis   String?
@@ -358,4 +370,136 @@ model CalendarEventSuggestion {
 
   @@index([userId, status, startAt])
   @@index([conversationId])
+}
+
+model TeamMember {
+  id                      String                   @id @default(cuid())
+  ownerUserId             String
+  owner                   User                     @relation("TeamOwner", fields: [ownerUserId], references: [id], onDelete: Cascade)
+  memberUserId            String?
+  memberUser              User?                    @relation("TeamAgentUser", fields: [memberUserId], references: [id], onDelete: SetNull)
+  email                   String                   @unique
+  name                    String
+  roleTitle               String                   @default("Atendente")
+  accessScope             String                   @default("ALL") // ALL | SELECTED
+  canViewPipeline         Boolean                  @default(true)
+  isActive                Boolean                  @default(true)
+  conversationAssignments TeamMemberConversation[]
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
+
+  @@index([ownerUserId])
+  @@index([memberUserId])
+}
+
+model TeamMemberConversation {
+  teamMemberId   String
+  conversationId String
+  teamMember     TeamMember   @relation(fields: [teamMemberId], references: [id], onDelete: Cascade)
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  assignedAt     DateTime     @default(now())
+
+  @@id([teamMemberId, conversationId])
+  @@index([conversationId])
+}
+
+model Pipeline {
+  id           String                @id @default(cuid())
+  userId       String
+  user         User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name         String
+  description  String                @default("")
+  isDefault    Boolean               @default(false)
+  stages       PipelineStage[]
+  customFields PipelineCustomField[]
+  cards        PipelineCard[]
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+
+  @@index([userId])
+}
+
+model PipelineStage {
+  id         String         @id @default(cuid())
+  pipelineId String
+  pipeline   Pipeline       @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+  name       String
+  color      String         @default("#10b981")
+  position   Int            @default(0)
+  slaHours   Int?
+  cards      PipelineCard[]
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  @@index([pipelineId, position])
+}
+
+model PipelineCustomField {
+  id          String   @id @default(cuid())
+  pipelineId  String
+  pipeline    Pipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+  name        String
+  fieldType   String   @default("TEXT") // TEXT | NUMBER | CURRENCY | DATE | SELECT | BOOLEAN
+  optionsJson String   @default("[]")
+  isRequired  Boolean  @default(false)
+  position    Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  @@index([pipelineId, position])
+}
+
+model PipelineCard {
+  id               String                   @id @default(cuid())
+  userId           String
+  pipelineId       String
+  pipeline         Pipeline                 @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+  stageId          String
+  stage            PipelineStage            @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  conversationId   String?
+  conversation     Conversation?            @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  title            String
+  description      String                   @default("")
+  priority         String                   @default("MEDIUM") // LOW | MEDIUM | HIGH | URGENT
+  valueAmount      Float?
+  position         Int                      @default(0)
+  slaDueAt         DateTime?
+  stageEnteredAt   DateTime                 @default(now())
+  assignedToUserId String?
+  assignedToName   String?
+  customFieldsJson String                   @default("{}")
+  tasks            PipelineCardTask[]
+  attachments      PipelineCardAttachment[]
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+
+  @@index([userId, pipelineId, stageId])
+  @@index([conversationId])
+}
+
+model PipelineCardTask {
+  id             String       @id @default(cuid())
+  cardId         String
+  card           PipelineCard @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  title          String
+  isDone         Boolean      @default(false)
+  dueAt          DateTime?
+  assignedToName String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([cardId])
+}
+
+model PipelineCardAttachment {
+  id             String       @id @default(cuid())
+  cardId         String
+  card           PipelineCard @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  fileName       String
+  storedName     String
+  mimeType       String
+  sizeBytes      Int
+  uploadedByName String?
+  createdAt      DateTime     @default(now())
+
+  @@index([cardId])
 }

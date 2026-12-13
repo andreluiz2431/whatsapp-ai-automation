@@ -4,6 +4,7 @@ import {
   Bot,
   Calendar,
   GraduationCap,
+  Kanban,
   LayoutDashboard,
   LogOut,
   Megaphone,
@@ -15,6 +16,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   User,
+  Users,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AiUsageSummary, AuthUser, WhatsAppState } from '../types';
@@ -23,10 +25,12 @@ import { StatusBadge } from './StatusBadge';
 export type NavTab =
   | 'dashboard'
   | 'conversations'
+  | 'pipeline'
   | 'rules'
   | 'training'
   | 'campaigns'
   | 'calendar'
+  | 'team'
   | 'settings'
   | 'guide'
   | 'admin';
@@ -54,43 +58,76 @@ function formatTokens(n: number): string {
 const NAV_ITEMS: Array<{
   id: NavTab;
   label: string;
+  agentLabel?: string;
   icon: typeof LayoutDashboard;
-  permissionKey?: 'conversations' | 'rules' | 'training' | 'campaigns' | 'calendar';
+  permissionKey?:
+    | 'conversations'
+    | 'pipeline'
+    | 'rules'
+    | 'training'
+    | 'campaigns'
+    | 'calendar';
   adminOnly?: boolean;
+  ownerOnly?: boolean;
+  agentAllowed?: boolean;
 }> = [
-  { id: 'dashboard', label: 'Painel de Controle', icon: LayoutDashboard },
+  {
+    id: 'dashboard',
+    label: 'Painel de Controle',
+    agentLabel: 'Painel do Atendente',
+    icon: LayoutDashboard,
+    agentAllowed: true,
+  },
   {
     id: 'conversations',
     label: 'Conversas',
     icon: MessageSquare,
     permissionKey: 'conversations',
+    agentAllowed: true,
+  },
+  {
+    id: 'pipeline',
+    label: 'Pipeline (Kanban)',
+    icon: Kanban,
+    permissionKey: 'pipeline',
+    agentAllowed: true,
   },
   {
     id: 'rules',
     label: 'Fluxos & Personas IA',
     icon: SlidersHorizontal,
     permissionKey: 'rules',
+    ownerOnly: true,
   },
   {
     id: 'training',
     label: 'Treinamento IA',
     icon: GraduationCap,
     permissionKey: 'training',
+    ownerOnly: true,
   },
   {
     id: 'campaigns',
     label: 'Campanhas & Disparos',
     icon: Megaphone,
     permissionKey: 'campaigns',
+    ownerOnly: true,
   },
   {
     id: 'calendar',
     label: 'Agenda Google',
     icon: Calendar,
     permissionKey: 'calendar',
+    ownerOnly: true,
   },
-  { id: 'settings', label: 'Configurações IA', icon: Settings },
-  { id: 'guide', label: 'Manual & Sobre', icon: BookOpen },
+  {
+    id: 'team',
+    label: 'Equipe (Multi-Atendente)',
+    icon: Users,
+    ownerOnly: true,
+  },
+  { id: 'settings', label: 'Configurações IA', icon: Settings, ownerOnly: true },
+  { id: 'guide', label: 'Manual & Sobre', icon: BookOpen, ownerOnly: true },
   { id: 'admin', label: 'Administração', icon: Shield, adminOnly: true },
 ];
 
@@ -142,6 +179,8 @@ export function Sidebar({
       : usagePct >= 70
         ? 'bg-amber-400'
         : 'bg-emerald-400';
+  const isAgent = Boolean(user.isTeamAgent);
+
   return (
     <aside className="flex w-full shrink-0 flex-col border-b border-slate-800 bg-slate-900/90 lg:h-full lg:max-h-screen lg:w-64 lg:shrink-0 lg:overflow-y-auto lg:border-r lg:border-b-0">
       <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
@@ -151,13 +190,17 @@ export function Sidebar({
             alt="ZapFlow AI"
             className="h-9 w-9 rounded-xl shadow-sm"
           />
-          <div>
+          <div className="min-w-0">
             <h1 className="text-sm font-bold tracking-tight text-white">ZapFlow AI</h1>
-            <p className="text-[11px] text-slate-400">WhatsApp 100% Gratuito</p>
+            <p className="truncate text-[11px] text-slate-400">
+              {isAgent
+                ? `Atendente • ${user.workspaceCompanyName || 'Equipe'}`
+                : 'WhatsApp 100% Gratuito'}
+            </p>
           </div>
         </div>
         <div className="flex items-center gap-2 lg:hidden">
-          {aiUsage && (
+          {!isAgent && aiUsage && (
             <button
               type="button"
               onClick={() => onSelectTab('settings')}
@@ -218,99 +261,103 @@ export function Sidebar({
                   </div>
                 </div>
 
-                {/* Barra de uso da IA no menu da conta */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAccountMenuOpen(false);
-                    onSelectTab('settings');
-                  }}
-                  className="block w-full rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-left transition hover:border-slate-700"
-                >
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="flex items-center gap-1 font-semibold text-slate-300">
-                      <Sparkles className="h-3 w-3 text-emerald-400" />
-                      Uso da IA (Hoje)
-                    </span>
-                    <span className="font-mono font-semibold text-white">
-                      {aiUsage
-                        ? `${aiUsage.requestsToday}/${aiUsage.dailyRequestLimit}`
-                        : '0/250'}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${barColor}`}
-                      style={{ width: `${usagePct}%` }}
-                    />
-                  </div>
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
-                    <span>
-                      {aiUsage
-                        ? `${formatTokens(aiUsage.totalTokensToday)} tokens`
-                        : '0 tokens'}
-                    </span>
-                    <span>Mês: {aiUsage ? aiUsage.requestsMonth : 0} req</span>
-                  </div>
-                </button>
+                {!isAgent && (
+                  <>
+                    {/* Barra de uso da IA no menu da conta */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onSelectTab('settings');
+                      }}
+                      className="block w-full rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-left transition hover:border-slate-700"
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="flex items-center gap-1 font-semibold text-slate-300">
+                          <Sparkles className="h-3 w-3 text-emerald-400" />
+                          Uso da IA (Hoje)
+                        </span>
+                        <span className="font-mono font-semibold text-white">
+                          {aiUsage
+                            ? `${aiUsage.requestsToday}/${aiUsage.dailyRequestLimit}`
+                            : '0/250'}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${barColor}`}
+                          style={{ width: `${usagePct}%` }}
+                        />
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                        <span>
+                          {aiUsage
+                            ? `${formatTokens(aiUsage.totalTokensToday)} tokens`
+                            : '0 tokens'}
+                        </span>
+                        <span>Mês: {aiUsage ? aiUsage.requestsMonth : 0} req</span>
+                      </div>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleGlobalPause();
-                    setAccountMenuOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition ${
-                    waState.globalAutomationPaused
-                      ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
-                      : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-                  }`}
-                >
-                  {waState.globalAutomationPaused ? (
-                    <>
-                      <PlayCircle className="h-3.5 w-3.5" />
-                      Retomar IA Global
-                    </>
-                  ) : (
-                    <>
-                      <PauseCircle className="h-3.5 w-3.5" />
-                      Pausar IA Global
-                    </>
-                  )}
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleGlobalPause();
+                        setAccountMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                        waState.globalAutomationPaused
+                          ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                          : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                      }`}
+                    >
+                      {waState.globalAutomationPaused ? (
+                        <>
+                          <PlayCircle className="h-3.5 w-3.5" />
+                          Retomar IA Global
+                        </>
+                      ) : (
+                        <>
+                          <PauseCircle className="h-3.5 w-3.5" />
+                          Pausar IA Global
+                        </>
+                      )}
+                    </button>
 
-                <button
-                  type="button"
-                  disabled={waState.globalAutomationPaused}
-                  onClick={() => {
-                    onToggleNewConversationMode();
-                    setAccountMenuOpen(false);
-                  }}
-                  title={
-                    waState.globalAutomationPaused
-                      ? 'Disponível quando a Automação Global estiver ativa'
-                      : waState.defaultNewConversationMode === 'MANUAL'
-                        ? 'Novos contatos entram no Manual (sem IA). Clique para mudar para Automático.'
-                        : 'Novos contatos entram no Automático (com IA). Clique para mudar para Manual (sem IA).'
-                  }
-                  className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                    waState.defaultNewConversationMode === 'MANUAL'
-                      ? 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-500/35 hover:bg-sky-500/25'
-                      : 'bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-500/35 hover:bg-emerald-500/25'
-                  }`}
-                >
-                  {waState.defaultNewConversationMode === 'MANUAL' ? (
-                    <>
-                      <User className="h-3.5 w-3.5 shrink-0" />
-                      Novas msgs: Manual (Sem IA)
-                    </>
-                  ) : (
-                    <>
-                      <Bot className="h-3.5 w-3.5 shrink-0" />
-                      Novas msgs: IA Automática
-                    </>
-                  )}
-                </button>
+                    <button
+                      type="button"
+                      disabled={waState.globalAutomationPaused}
+                      onClick={() => {
+                        onToggleNewConversationMode();
+                        setAccountMenuOpen(false);
+                      }}
+                      title={
+                        waState.globalAutomationPaused
+                          ? 'Disponível quando a Automação Global estiver ativa'
+                          : waState.defaultNewConversationMode === 'MANUAL'
+                            ? 'Novos contatos entram no Manual (sem IA). Clique para mudar para Automático.'
+                            : 'Novos contatos entram no Automático (com IA). Clique para mudar para Manual (sem IA).'
+                      }
+                      className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                        waState.defaultNewConversationMode === 'MANUAL'
+                          ? 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-500/35 hover:bg-sky-500/25'
+                          : 'bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-500/35 hover:bg-emerald-500/25'
+                      }`}
+                    >
+                      {waState.defaultNewConversationMode === 'MANUAL' ? (
+                        <>
+                          <User className="h-3.5 w-3.5 shrink-0" />
+                          Novas msgs: Manual (Sem IA)
+                        </>
+                      ) : (
+                        <>
+                          <Bot className="h-3.5 w-3.5 shrink-0" />
+                          Novas msgs: IA Automática
+                        </>
+                      )}
+                    </button>
+                  </>
+                )}
 
                 <button
                   type="button"
@@ -331,6 +378,11 @@ export function Sidebar({
 
       <nav className="flex shrink-0 gap-1 overflow-x-auto p-2.5 lg:flex-col lg:overflow-visible">
         {NAV_ITEMS.filter((item) => {
+          if (isAgent) {
+            if (!item.agentAllowed) return false;
+            if (item.id === 'pipeline') return Boolean(user.teamCanViewPipeline);
+            return true;
+          }
           const isAdmin = user.isOwner || user.role === 'ADMIN';
           if (item.adminOnly) return isAdmin;
           if (item.permissionKey && !isAdmin) {
@@ -352,7 +404,7 @@ export function Sidebar({
             >
               <span className="flex items-center gap-3">
                 <Icon className="h-4 w-4" />
-                {item.label}
+                {isAgent && item.agentLabel ? item.agentLabel : item.label}
               </span>
               {item.id === 'dashboard' && attentionTotal > 0 && (
                 <span
@@ -398,7 +450,7 @@ export function Sidebar({
         <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-              Seu WhatsApp
+              {isAgent ? 'WhatsApp da Empresa' : 'Seu WhatsApp'}
             </span>
           </div>
           <StatusBadge status={waState.status} />
@@ -407,102 +459,111 @@ export function Sidebar({
               +{waState.connectedPhone}
             </p>
           )}
+          {isAgent && (
+            <p className="mt-1 text-[10px] text-slate-500">
+              Conexão herdada (somente leitura)
+            </p>
+          )}
         </div>
 
-        <button
-          onClick={onToggleGlobalPause}
-          className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition ${
-            waState.globalAutomationPaused
-              ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40 hover:bg-amber-500/30'
-              : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-          }`}
-        >
-          {waState.globalAutomationPaused ? (
-            <>
-              <PlayCircle className="h-4 w-4" />
-              Retomar Automação Global
-            </>
-          ) : (
-            <>
-              <PauseCircle className="h-4 w-4" />
-              Pausar Automação Global
-            </>
-          )}
-        </button>
+        {!isAgent && (
+          <>
+            <button
+              onClick={onToggleGlobalPause}
+              className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition ${
+                waState.globalAutomationPaused
+                  ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40 hover:bg-amber-500/30'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              {waState.globalAutomationPaused ? (
+                <>
+                  <PlayCircle className="h-4 w-4" />
+                  Retomar Automação Global
+                </>
+              ) : (
+                <>
+                  <PauseCircle className="h-4 w-4" />
+                  Pausar Automação Global
+                </>
+              )}
+            </button>
 
-        <button
-          type="button"
-          disabled={waState.globalAutomationPaused}
-          onClick={onToggleNewConversationMode}
-          title={
-            waState.globalAutomationPaused
-              ? 'Ative a Automação Global acima para escolher o modo inicial de novas mensagens'
-              : waState.defaultNewConversationMode === 'MANUAL'
-                ? 'Novas conversas começam no Manual (sem IA). Conversas já no Automático continuam com IA. Clique para alternar.'
-                : 'Novas conversas começam no Automático (com IA). Clique para mudar para Manual (sem IA).'
-          }
-          className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
-            waState.defaultNewConversationMode === 'MANUAL'
-              ? 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-500/35 hover:bg-sky-500/25'
-              : 'bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-500/35 hover:bg-emerald-500/25'
-          }`}
-        >
-          {waState.defaultNewConversationMode === 'MANUAL' ? (
-            <>
-              <User className="h-3.5 w-3.5 shrink-0" />
-              <span>Novas msgs: Manual (Sem IA)</span>
-            </>
-          ) : (
-            <>
-              <Bot className="h-3.5 w-3.5 shrink-0" />
-              <span>Novas msgs: IA Automática</span>
-            </>
-          )}
-        </button>
+            <button
+              type="button"
+              disabled={waState.globalAutomationPaused}
+              onClick={onToggleNewConversationMode}
+              title={
+                waState.globalAutomationPaused
+                  ? 'Ative a Automação Global acima para escolher o modo inicial de novas mensagens'
+                  : waState.defaultNewConversationMode === 'MANUAL'
+                    ? 'Novas conversas começam no Manual (sem IA). Conversas já no Automático continuam com IA. Clique para alternar.'
+                    : 'Novas conversas começam no Automático (com IA). Clique para mudar para Manual (sem IA).'
+              }
+              className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                waState.defaultNewConversationMode === 'MANUAL'
+                  ? 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-500/35 hover:bg-sky-500/25'
+                  : 'bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-500/35 hover:bg-emerald-500/25'
+              }`}
+            >
+              {waState.defaultNewConversationMode === 'MANUAL' ? (
+                <>
+                  <User className="h-3.5 w-3.5 shrink-0" />
+                  <span>Novas msgs: Manual (Sem IA)</span>
+                </>
+              ) : (
+                <>
+                  <Bot className="h-3.5 w-3.5 shrink-0" />
+                  <span>Novas msgs: IA Automática</span>
+                </>
+              )}
+            </button>
 
-        {/* Barra de Uso da IA (Hoje / Mês) logo acima da conta */}
-        <button
-          type="button"
-          onClick={() => onSelectTab('settings')}
-          title={
-            aiUsage
-              ? `Hoje: ${aiUsage.requestsToday}/${aiUsage.dailyRequestLimit} req • ${aiUsage.inputTokensToday.toLocaleString('pt-BR')} in / ${aiUsage.outputTokensToday.toLocaleString('pt-BR')} out tokens • Mês: ${aiUsage.requestsMonth} req (${formatTokens(aiUsage.totalTokensMonth)} tokens) • Modelo: ${aiUsage.model}`
-              : 'Carregando consumo da IA...'
-          }
-          className="block w-full rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-left transition hover:border-slate-700"
-        >
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-              Uso da IA (Hoje)
-            </span>
-            <span className="font-mono font-semibold text-white">
-              {aiUsage ? `${aiUsage.requestsToday}/${aiUsage.dailyRequestLimit}` : '0/250'}
-            </span>
-          </div>
+            {/* Barra de Uso da IA (Hoje / Mês) logo acima da conta */}
+            <button
+              type="button"
+              onClick={() => onSelectTab('settings')}
+              title={
+                aiUsage
+                  ? `Hoje: ${aiUsage.requestsToday}/${aiUsage.dailyRequestLimit} req • ${aiUsage.inputTokensToday.toLocaleString('pt-BR')} in / ${aiUsage.outputTokensToday.toLocaleString('pt-BR')} out tokens • Mês: ${aiUsage.requestsMonth} req (${formatTokens(aiUsage.totalTokensMonth)} tokens) • Modelo: ${aiUsage.model}`
+                  : 'Carregando consumo da IA...'
+              }
+              className="block w-full rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-left transition hover:border-slate-700"
+            >
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="flex items-center gap-1.5 font-semibold text-slate-300">
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                  Uso da IA (Hoje)
+                </span>
+                <span className="font-mono font-semibold text-white">
+                  {aiUsage ? `${aiUsage.requestsToday}/${aiUsage.dailyRequestLimit}` : '0/250'}
+                </span>
+              </div>
 
-          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-            <div
-              className={`h-full rounded-full transition-all duration-500 ${barColor}`}
-              style={{ width: `${usagePct}%` }}
-            />
-          </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${barColor}`}
+                  style={{ width: `${usagePct}%` }}
+                />
+              </div>
 
-          <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
-            <span>
-              {aiUsage ? `${formatTokens(aiUsage.totalTokensToday)} tokens` : '0 tokens'}
-              {aiUsage && aiUsage.visionToday > 0
-                ? ` • ${aiUsage.visionToday} img`
-                : ''}
-              {aiUsage && aiUsage.audioToday > 0
-                ? ` • ${aiUsage.audioToday} áud`
-                : ''}
-            </span>
-            <span>
-              Mês: {aiUsage ? aiUsage.requestsMonth : 0} req
-            </span>
-          </div>
-        </button>
+              <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                <span>
+                  {aiUsage ? `${formatTokens(aiUsage.totalTokensToday)} tokens` : '0 tokens'}
+                  {aiUsage && aiUsage.visionToday > 0
+                    ? ` • ${aiUsage.visionToday} img`
+                    : ''}
+                  {aiUsage && aiUsage.audioToday > 0
+                    ? ` • ${aiUsage.audioToday} áud`
+                    : ''}
+                </span>
+                <span>
+                  Mês: {aiUsage ? aiUsage.requestsMonth : 0} req
+                </span>
+              </div>
+            </button>
+          </>
+        )}
 
         {/* Perfil do Usuário + Logout */}
         <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-2.5">

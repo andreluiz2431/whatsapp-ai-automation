@@ -8,6 +8,7 @@ import {
   serializePermissions,
   UserModulePermissions,
 } from '../services/authService';
+import { formatCnpj, isValidCnpj, normalizeCnpj } from '../services/cnpj';
 import { whatsappManager } from '../services/whatsappService';
 
 export const adminRouter = Router();
@@ -51,6 +52,7 @@ adminRouter.get('/overview', async (_req, res) => {
               conversations: true,
               campaigns: true,
               trainingExamples: true,
+              teamMembers: true,
             },
           },
         },
@@ -155,6 +157,8 @@ adminRouter.get('/overview', async (_req, res) => {
 
       return {
         ...formatted,
+        cnpjFormatted: u.cnpj ? formatCnpj(u.cnpj) : null,
+        teamMembersCount: u._count.teamMembers,
         adminNotes: u.adminNotes,
         createdAt: u.createdAt.toISOString(),
         lastLoginAt: u.lastLoginAt ? u.lastLoginAt.toISOString() : null,
@@ -337,6 +341,9 @@ adminRouter.patch('/users/:id', async (req, res) => {
       dailyAiRequestLimit,
       adminNotes,
       newPassword,
+      cnpj,
+      companyName,
+      multiAgentEnabled,
     } = req.body as {
       name?: string;
       role?: string;
@@ -348,6 +355,9 @@ adminRouter.patch('/users/:id', async (req, res) => {
       dailyAiRequestLimit?: number;
       adminNotes?: string | null;
       newPassword?: string;
+      cnpj?: string | null;
+      companyName?: string | null;
+      multiAgentEnabled?: boolean;
     };
 
     if (target.isOwner) {
@@ -405,6 +415,51 @@ adminRouter.patch('/users/:id', async (req, res) => {
     }
     if (newPassword && String(newPassword).length >= 6) {
       data.passwordHash = hashPassword(String(newPassword));
+    }
+
+    // Validação rigorosa de CNPJ único e regra de habilitação do Multi-Atendente
+    let effectiveCnpj = target.cnpj || null;
+    if (cnpj !== undefined) {
+      const normalized = normalizeCnpj(cnpj);
+      if (!normalized) {
+        effectiveCnpj = null;
+        data.cnpj = null;
+        // Sem CNPJ válido, Multi-Atendente deve permanecer desabilitado
+        data.multiAgentEnabled = false;
+      } else {
+        if (!isValidCnpj(normalized)) {
+          res.status(400).json({
+            error: 'CNPJ inválido. Informe um CNPJ válido com 14 dígitos.',
+          });
+          return;
+        }
+        const duplicate = await prisma.user.findFirst({
+          where: { cnpj: normalized, NOT: { id } },
+          select: { id: true, email: true },
+        });
+        if (duplicate) {
+          res.status(409).json({
+            error: `CNPJ já cadastrado na conta ${duplicate.email}. Cada CNPJ deve ser único no sistema.`,
+          });
+          return;
+        }
+        effectiveCnpj = normalized;
+        data.cnpj = normalized;
+      }
+    }
+    if (companyName !== undefined) {
+      data.companyName = String(companyName || '').trim().slice(0, 120) || null;
+    }
+    if (multiAgentEnabled !== undefined) {
+      const wantEnable = Boolean(multiAgentEnabled);
+      if (wantEnable && (!effectiveCnpj || !isValidCnpj(effectiveCnpj))) {
+        res.status(400).json({
+          error:
+            'Para habilitar o módulo Multi-Atendente, a conta precisa ter um CNPJ válido cadastrado.',
+        });
+        return;
+      }
+      data.multiAgentEnabled = wantEnable;
     }
 
     const updated = await prisma.user.update({

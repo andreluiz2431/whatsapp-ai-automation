@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Clock,
   Cpu,
+  Kanban,
+  Lock,
   MessageSquare,
   PauseCircle,
   PlayCircle,
@@ -27,17 +29,21 @@ import { api } from '../lib/api';
 import { socket } from '../lib/socket';
 import {
   ActivityLogEntry,
+  AuthUser,
   CampaignRuntimeState,
   DashboardOverview,
   WhatsAppState,
 } from '../types';
 
 interface Props {
+  user: AuthUser;
   waState: WhatsAppState;
   campaignRuntime: CampaignRuntimeState;
   onToggleGlobalPause: () => void;
   onToggleNewConversationMode: () => void;
   onGoToSettings: () => void;
+  onGoToConversations?: () => void;
+  onGoToPipeline?: () => void;
   onOpenOnboarding: () => void;
   onOpenConversation: (conversationId: string) => void;
 }
@@ -50,11 +56,14 @@ const LOG_LEVEL_STYLE: Record<ActivityLogEntry['level'], string> = {
 };
 
 export function DashboardPage({
+  user,
   waState,
   campaignRuntime,
   onToggleGlobalPause,
   onToggleNewConversationMode,
   onGoToSettings,
+  onGoToConversations,
+  onGoToPipeline,
   onOpenOnboarding,
   onOpenConversation,
 }: Props) {
@@ -203,6 +212,204 @@ export function DashboardPage({
         Math.ceil((new Date(campaignRuntime.nextSendAt).getTime() - nowMs) / 1000)
       )
     : null;
+
+  // Painel dedicado e restrito para Atendentes (Multi-Atendente)
+  if (user.isTeamAgent) {
+    const manualCount = Math.max(
+      0,
+      (overview?.metrics.activeConversations || 0) -
+        (overview?.metrics.autoConversations || 0)
+    );
+    return (
+      <div className="mx-auto max-w-6xl space-y-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="mb-1 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+              <User className="h-3 w-3" />
+              {user.teamRoleTitle || 'Atendente'} •{' '}
+              {user.workspaceCompanyName || 'Equipe'}
+            </div>
+            <h2 className="text-2xl font-bold tracking-tight text-white">
+              Painel do Atendente
+            </h2>
+            <p className="text-sm text-slate-400">
+              Acompanhe os avisos de atenção humana, responda clientes e acompanhe o Pipeline sem perder o histórico compartilhado.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onGoToConversations && (
+              <button
+                type="button"
+                onClick={onGoToConversations}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
+              >
+                <MessageSquare className="h-4 w-4" />
+                Ir para Conversas
+              </button>
+            )}
+            {user.teamCanViewPipeline && onGoToPipeline && (
+              <button
+                type="button"
+                onClick={onGoToPipeline}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800"
+              >
+                <Kanban className="h-4 w-4 text-emerald-400" />
+                Ver Pipeline (Kanban)
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Status Somente Leitura da Conta WhatsApp Herdada */}
+        <div className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-800 text-emerald-400">
+              <Wifi className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                WhatsApp Compartilhado da Empresa
+              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <StatusBadge status={waState.status} />
+                {waState.connectedPhone && (
+                  <span className="font-mono text-xs text-slate-300">
+                    +{waState.connectedPhone}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px] text-slate-400">
+            <Lock className="h-3.5 w-3.5 text-slate-500" />
+            Conexão e configurações da IA gerenciadas pelo responsável da conta
+          </div>
+        </div>
+
+        {/* Métricas do Escopo do Atendente */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <p className="text-xs text-slate-400">Conversas Disponíveis</p>
+            <p className="mt-1 text-2xl font-bold text-white">
+              {overview?.metrics.activeConversations ?? 0}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500">
+              {user.teamAccessScope === 'SELECTED'
+                ? 'Atribuídas a você'
+                : 'Fila compartilhada'}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <p className="text-xs text-slate-400">Em Modo Manual</p>
+            <p className="mt-1 text-2xl font-bold text-sky-400">{manualCount}</p>
+            <p className="mt-1 text-[11px] text-slate-500">Atendimento humano</p>
+          </div>
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <p className="text-xs text-slate-400">Em IA Automática</p>
+            <p className="mt-1 text-2xl font-bold text-emerald-400">
+              {overview?.metrics.autoConversations ?? 0}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500">Atendimento IA ativo</p>
+          </div>
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <p className="text-xs text-slate-400">Avisos Pendentes</p>
+            <p
+              className={`mt-1 text-2xl font-bold ${
+                humanAlerts.length > 0 ? 'text-amber-400' : 'text-slate-300'
+              }`}
+            >
+              {humanAlerts.length}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500">Atenção humana</p>
+          </div>
+        </div>
+
+        {/* Avisos de Atendimento Humano */}
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 sm:p-5">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BellRing className="h-5 w-5 text-amber-400" />
+              <h3 className="text-base font-bold text-amber-200">
+                Avisos de Atenção Humana ({humanAlerts.length})
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadOverview()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Atualizar
+            </button>
+          </div>
+
+          {humanAlerts.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/40 p-6 text-center text-xs text-slate-400">
+              Nenhum aviso pendente no momento. Todas as conversas estão em dia!
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {humanAlerts.map((alertItem) => (
+                <div
+                  key={alertItem.conversationId}
+                  onClick={() => onOpenConversation(alertItem.conversationId)}
+                  className="flex cursor-pointer flex-col gap-3 rounded-xl border border-amber-400/25 bg-slate-950/80 p-3.5 transition hover:border-amber-400/60 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-bold text-white">
+                        {alertItem.contactName}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400">
+                        +{alertItem.contactPhone}
+                      </span>
+                      {alertItem.assignedToName && (
+                        <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                          Resp.: {alertItem.assignedToName}
+                        </span>
+                      )}
+                    </div>
+                    <p className="break-words text-xs text-amber-200/90">
+                      {alertItem.reason}
+                    </p>
+                    {alertItem.lastMessagePreview && (
+                      <p className="truncate text-[11px] text-slate-400">
+                        Última msg: {alertItem.lastMessagePreview}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenConversation(alertItem.conversationId);
+                      }}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 sm:flex-none"
+                    >
+                      Abrir Chat
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        void handleResolveAttention(e, alertItem.conversationId)
+                      }
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-400/25 sm:flex-none"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Atendido
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">

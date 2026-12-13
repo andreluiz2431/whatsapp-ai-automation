@@ -6,6 +6,12 @@ import {
   generateConversationSummary,
   resolveRuleForContact,
 } from '../services/aiService';
+import {
+  canAgentAccessConversation,
+  getAllowedConversationIdsForAgent,
+  getWorkspaceUserId,
+  rejectTeamAgent,
+} from '../services/authService';
 import { parseWhatsAppExport } from '../services/chatImportParser';
 import {
   normalizePhoneAndJid,
@@ -20,9 +26,14 @@ const upload = multer({
 
 conversationsRouter.get('/', async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
+    const allowedConvIds = await getAllowedConversationIdsForAgent(req.user!);
+
     const conversations = await prisma.conversation.findMany({
-      where: { userId },
+      where:
+        allowedConvIds !== null
+          ? { userId, id: { in: allowedConvIds } }
+          : { userId },
       orderBy: { lastMessageAt: 'desc' },
       include: {
         contact: {
@@ -31,6 +42,17 @@ conversationsRouter.get('/', async (req, res) => {
           },
         },
         activeRule: true,
+        pipelineCards: {
+          take: 1,
+          orderBy: { updatedAt: 'desc' },
+          select: {
+            id: true,
+            pipelineId: true,
+            stageId: true,
+            slaDueAt: true,
+            stage: { select: { name: true, color: true } },
+          },
+        },
       },
     });
 
@@ -41,8 +63,21 @@ conversationsRouter.get('/', async (req, res) => {
           conv.contactId,
           conv.activeRuleId
         );
+        const primaryCard = conv.pipelineCards[0] || null;
         return {
           ...conv,
+          pipelineCard: primaryCard
+            ? {
+                id: primaryCard.id,
+                pipelineId: primaryCard.pipelineId,
+                stageId: primaryCard.stageId,
+                stageName: primaryCard.stage.name,
+                stageColor: primaryCard.stage.color,
+                slaDueAt: primaryCard.slaDueAt
+                  ? primaryCard.slaDueAt.toISOString()
+                  : null,
+              }
+            : null,
           resolvedRule: resolved.rule
             ? {
                 id: resolved.rule.id,
@@ -63,9 +98,9 @@ conversationsRouter.get('/', async (req, res) => {
   }
 });
 
-conversationsRouter.post('/start', async (req, res) => {
+conversationsRouter.post('/start', rejectTeamAgent, async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const { phone: rawPhone, name, message, mode } = req.body as {
       phone?: string;
       name?: string;
@@ -107,7 +142,10 @@ conversationsRouter.post('/start', async (req, res) => {
     if (message && message.trim()) {
       await whatsappManager
         .getSession(userId)
-        .sendManualMessage(conversation.id, message.trim());
+        .sendManualMessage(conversation.id, message.trim(), {
+          userId: req.user!.id,
+          name: req.user!.name,
+        });
     }
 
     emitUserEvent(userId, 'conversation:updated', conversation);
@@ -186,9 +224,9 @@ function parseBulkNumbersText(rawText: string): ParsedNumberEntry[] {
   return results;
 }
 
-conversationsRouter.post('/import-numbers', async (req, res) => {
+conversationsRouter.post('/import-numbers', rejectTeamAgent, async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const {
       rawText,
       contacts: providedContacts,
@@ -308,6 +346,7 @@ conversationsRouter.post('/import-numbers', async (req, res) => {
 
 conversationsRouter.post(
   '/import-preview',
+  rejectTeamAgent,
   upload.single('file'),
   (req, res) => {
     try {
@@ -340,9 +379,9 @@ conversationsRouter.post(
   }
 );
 
-conversationsRouter.post('/import', async (req, res) => {
+conversationsRouter.post('/import', rejectTeamAgent, async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const {
       phone: rawPhone,
       contactName,
@@ -482,21 +521,26 @@ conversationsRouter.post('/import', async (req, res) => {
   }
 });
 
-conversationsRouter.get('/reply-queue', (req, res) => {
-  const userId = req.user!.id;
-  const items = whatsappManager.getSession(userId).getReplyQueue();
+conversationsRouter.get('/reply-queue', async (req, res) => {
+  const userId = getWorkspaceUserId(req);
+  const allItems = whatsappManager.getSession(userId).getReplyQueue();
+  const allowedConvIds = await getAllowedConversationIdsForAgent(req.user!);
+  const items =
+    allowedConvIds !== null
+      ? allItems.filter((item) => allowedConvIds.includes(item.conversationId))
+      : allItems;
   res.json({ items });
 });
 
-conversationsRouter.post('/reply-queue/clear', (req, res) => {
-  const userId = req.user!.id;
+conversationsRouter.post('/reply-queue/clear', rejectTeamAgent, (req, res) => {
+  const userId = getWorkspaceUserId(req);
   const items = whatsappManager.getSession(userId).clearCompletedReplyQueue();
   res.json({ items });
 });
 
-conversationsRouter.post('/reply-queue/retry-failed', async (req, res) => {
+conversationsRouter.post('/reply-queue/retry-failed', rejectTeamAgent, async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const items = await whatsappManager
       .getSession(userId)
       .retryAllFailedReplyQueue();
@@ -513,12 +557,13 @@ conversationsRouter.post('/reply-queue/retry-failed', async (req, res) => {
 
 conversationsRouter.post(
   '/reply-queue/:conversationId/retry',
+  rejectTeamAgent,
   async (req, res) => {
     try {
-      const userId = req.user!.id;
+      const userId = getWorkspaceUserId(req);
       const items = await whatsappManager
         .getSession(userId)
-        .retryReplyQueueItem(req.params.conversationId);
+        .retryReplyQueueItem(String(req.params.conversationId));
       res.json({ items });
     } catch (err) {
       res.status(400).json({
@@ -533,12 +578,13 @@ conversationsRouter.post(
 
 conversationsRouter.post(
   '/reply-queue/:conversationId/cancel',
+  rejectTeamAgent,
   async (req, res) => {
     try {
-      const userId = req.user!.id;
+      const userId = getWorkspaceUserId(req);
       const items = await whatsappManager
         .getSession(userId)
-        .cancelReplyQueueItem(req.params.conversationId);
+        .cancelReplyQueueItem(String(req.params.conversationId));
       res.json({ items });
     } catch (err) {
       res.status(400).json({
@@ -551,8 +597,12 @@ conversationsRouter.post(
 
 conversationsRouter.post('/:id/resolve-attention', async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const { id } = req.params;
+    if (!(await canAgentAccessConversation(req.user!, id))) {
+      res.status(403).json({ error: 'Sem permissão para esta conversa.' });
+      return;
+    }
     const existing = await prisma.conversation.findFirst({
       where: { id, userId },
       include: { contact: true },
@@ -597,8 +647,12 @@ conversationsRouter.post('/:id/resolve-attention', async (req, res) => {
 
 conversationsRouter.get('/:id/messages', async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const { id } = req.params;
+    if (!(await canAgentAccessConversation(req.user!, id))) {
+      res.status(403).json({ error: 'Sem permissão para esta conversa.' });
+      return;
+    }
     const conv = await prisma.conversation.findFirst({
       where: { id, userId },
     });
@@ -626,12 +680,12 @@ conversationsRouter.get('/:id/messages', async (req, res) => {
   }
 });
 
-conversationsRouter.post('/:id/ai-reply', async (req, res) => {
+conversationsRouter.post('/:id/ai-reply', rejectTeamAgent, async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const result = await whatsappManager
       .getSession(userId)
-      .triggerAiReplyNow(req.params.id);
+      .triggerAiReplyNow(String(req.params.id));
     res.json(result);
   } catch (err) {
     res.status(500).json({
@@ -645,8 +699,12 @@ conversationsRouter.post('/:id/ai-reply', async (req, res) => {
 
 conversationsRouter.post('/:id/send', async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const { id } = req.params;
+    if (!(await canAgentAccessConversation(req.user!, id))) {
+      res.status(403).json({ error: 'Sem permissão para enviar mensagem nesta conversa.' });
+      return;
+    }
     const body = String(req.body?.body || '').trim();
     if (!body) {
       res.status(400).json({ error: 'A mensagem não pode estar vazia.' });
@@ -655,7 +713,10 @@ conversationsRouter.post('/:id/send', async (req, res) => {
 
     const result = await whatsappManager
       .getSession(userId)
-      .sendManualMessage(id, body);
+      .sendManualMessage(id, body, {
+        userId: req.user!.id,
+        name: req.user!.name,
+      });
     res.json(result);
   } catch (err) {
     res.status(500).json({
@@ -664,9 +725,117 @@ conversationsRouter.post('/:id/send', async (req, res) => {
   }
 });
 
-conversationsRouter.patch('/bulk-mode', async (req, res) => {
+conversationsRouter.patch('/:id/assign', async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
+    const { id } = req.params;
+    if (!(await canAgentAccessConversation(req.user!, id))) {
+      res.status(403).json({ error: 'Sem permissão para atribuir esta conversa.' });
+      return;
+    }
+    const existing = await prisma.conversation.findFirst({
+      where: { id, userId },
+      include: { contact: true },
+    });
+    if (!existing) {
+      res.status(404).json({ error: 'Conversa não encontrada.' });
+      return;
+    }
+
+    const rawAssignedId = req.body?.assignedToUserId
+      ? String(req.body.assignedToUserId).trim()
+      : null;
+    const rawTeamMemberId = req.body?.teamMemberId
+      ? String(req.body.teamMemberId).trim()
+      : null;
+
+    let finalUserId: string | null = null;
+    let finalName: string | null = null;
+
+    if (rawAssignedId || rawTeamMemberId) {
+      if (rawAssignedId === userId) {
+        const owner = await prisma.user.findUnique({
+          where: { id: userId },
+          select: { id: true, name: true },
+        });
+        if (owner) {
+          finalUserId = owner.id;
+          finalName = owner.name;
+        }
+      } else {
+        const member = await prisma.teamMember.findFirst({
+          where: {
+            ownerUserId: userId,
+            isActive: true,
+            ...(rawTeamMemberId
+              ? { id: rawTeamMemberId }
+              : { memberUserId: rawAssignedId }),
+          },
+          include: { memberUser: { select: { id: true, name: true } } },
+        });
+        if (!member) {
+          res.status(404).json({ error: 'Atendente não encontrado na equipe.' });
+          return;
+        }
+        finalUserId = member.memberUserId || null;
+        finalName = member.memberUser?.name || member.name;
+
+        // Se o atendente tiver escopo SELECTED, garante que a conversa também fique visível para ele
+        if (member.accessScope === 'SELECTED') {
+          await prisma.teamMemberConversation
+            .upsert({
+              where: {
+                teamMemberId_conversationId: {
+                  teamMemberId: member.id,
+                  conversationId: id,
+                },
+              },
+              update: {},
+              create: {
+                teamMemberId: member.id,
+                conversationId: id,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+    }
+
+    const updated = await prisma.conversation.update({
+      where: { id },
+      data: {
+        assignedToUserId: finalUserId,
+        assignedToName: finalName,
+      },
+      include: {
+        contact: { include: { tags: { include: { tag: true } } } },
+        activeRule: true,
+      },
+    });
+
+    emitUserEvent(userId, 'conversation:updated', updated);
+    emitUserEvent(userId, 'dashboard:refresh', {});
+    await logActivity(
+      userId,
+      'SYSTEM',
+      finalName
+        ? `Conversa com ${existing.contact.name || existing.contact.phone} atribuída para ${finalName} (por ${req.user!.name}).`
+        : `Conversa com ${existing.contact.name || existing.contact.phone} devolvida para a fila geral (por ${req.user!.name}).`,
+      'INFO'
+    );
+
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : 'Erro ao atribuir conversa.',
+    });
+  }
+});
+
+conversationsRouter.patch('/bulk-mode', rejectTeamAgent, async (req, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
     const rawIds = req.body?.conversationIds;
     const mode = req.body?.mode === 'MANUAL' ? 'MANUAL' : 'AUTO';
 
@@ -717,8 +886,12 @@ conversationsRouter.patch('/bulk-mode', async (req, res) => {
 
 conversationsRouter.patch('/:id/mode', async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const { id } = req.params;
+    if (!(await canAgentAccessConversation(req.user!, id))) {
+      res.status(403).json({ error: 'Sem permissão para alterar o modo desta conversa.' });
+      return;
+    }
     const existing = await prisma.conversation.findFirst({
       where: { id, userId },
     });
@@ -728,9 +901,13 @@ conversationsRouter.patch('/:id/mode', async (req, res) => {
     }
 
     const mode = req.body?.mode === 'MANUAL' ? 'MANUAL' : 'AUTO';
+    // Atendentes só podem alternar Manual <-> IA (não podem trocar regras/prompts da IA)
     const activeRuleId =
-      req.body?.activeRuleId !== undefined ? req.body.activeRuleId : undefined;
-    const clearCampaignPrompt = Boolean(req.body?.clearCampaignPrompt);
+      !req.user!.isTeamAgent && req.body?.activeRuleId !== undefined
+        ? req.body.activeRuleId
+        : undefined;
+    const clearCampaignPrompt =
+      !req.user!.isTeamAgent && Boolean(req.body?.clearCampaignPrompt);
 
     if (activeRuleId) {
       const rule = await prisma.aiRule.findFirst({
@@ -800,10 +977,10 @@ conversationsRouter.patch('/:id/mode', async (req, res) => {
   }
 });
 
-conversationsRouter.post('/:id/summary', async (req, res) => {
+conversationsRouter.post('/:id/summary', rejectTeamAgent, async (req, res) => {
   try {
-    const userId = req.user!.id;
-    const { id } = req.params;
+    const userId = getWorkspaceUserId(req);
+    const id = String(req.params.id);
     const summary = await generateConversationSummary(userId, id);
     res.json({ summary, updatedAt: new Date().toISOString() });
   } catch (err) {
@@ -816,10 +993,10 @@ conversationsRouter.post('/:id/summary', async (req, res) => {
   }
 });
 
-conversationsRouter.patch('/:id/contact', async (req, res) => {
+conversationsRouter.patch('/:id/contact', rejectTeamAgent, async (req, res) => {
   try {
-    const userId = req.user!.id;
-    const { id } = req.params;
+    const userId = getWorkspaceUserId(req);
+    const id = String(req.params.id);
     const { name, notes, tagIds } = req.body as {
       name?: string;
       notes?: string;

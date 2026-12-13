@@ -11,8 +11,10 @@ import { ConversationsPage } from './pages/ConversationsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { GuidePage } from './pages/GuidePage';
 import { LandingPage } from './pages/LandingPage';
+import { PipelinePage } from './pages/PipelinePage';
 import { RulesPage } from './pages/RulesPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { TeamPage } from './pages/TeamPage';
 import { TrainingPage } from './pages/TrainingPage';
 import {
   AiHealth,
@@ -68,11 +70,23 @@ export default function App() {
     null
   );
 
+  const isTeamAgent = Boolean(user?.isTeamAgent);
+
   const canUseCalendar = Boolean(
     user &&
+      !isTeamAgent &&
       (user.isOwner ||
         user.role === 'ADMIN' ||
         user.permissions?.calendar !== false)
+  );
+
+  const canUsePipeline = Boolean(
+    user &&
+      (isTeamAgent
+        ? user.teamCanViewPipeline
+        : user.isOwner ||
+          user.role === 'ADMIN' ||
+          user.permissions?.pipeline !== false)
   );
 
   const refreshCalendarPending = useCallback(async () => {
@@ -156,29 +170,38 @@ export default function App() {
 
     socket.connect();
 
-    Promise.all([
-      api.get<WhatsAppState>('/whatsapp/status').catch(() => INITIAL_WA_STATE),
+    if (user.isTeamAgent) {
+      // Atendente herda apenas o status do WhatsApp e suas conversas/alertas (sem onboarding nem /settings)
       api
-        .get<{ aiHealth: AiHealth }>('/settings')
-        .then((r) => Boolean(r.aiHealth?.ready))
-        .catch(() => false),
-    ]).then(([statusData, isAiReady]) => {
-      setWaState(statusData);
-      setAiReady(isAiReady);
+        .get<WhatsAppState>('/whatsapp/status')
+        .then(setWaState)
+        .catch(() => setWaState(INITIAL_WA_STATE));
+      setShowOnboarding(false);
+    } else {
+      Promise.all([
+        api.get<WhatsAppState>('/whatsapp/status').catch(() => INITIAL_WA_STATE),
+        api
+          .get<{ aiHealth: AiHealth }>('/settings')
+          .then((r) => Boolean(r.aiHealth?.ready))
+          .catch(() => false),
+      ]).then(([statusData, isAiReady]) => {
+        setWaState(statusData);
+        setAiReady(isAiReady);
 
-      const doneKey = `zapflow_onboarding_done_${user.id}`;
-      const alreadyDismissed = localStorage.getItem(doneKey) === '1';
-      const waNotReady =
-        statusData.status === 'DISCONNECTED' && !statusData.hasSavedSession;
-      if (!alreadyDismissed && (!isAiReady || waNotReady)) {
-        setShowOnboarding(true);
-      }
-    });
+        const doneKey = `zapflow_onboarding_done_${user.id}`;
+        const alreadyDismissed = localStorage.getItem(doneKey) === '1';
+        const waNotReady =
+          statusData.status === 'DISCONNECTED' && !statusData.hasSavedSession;
+        if (!alreadyDismissed && (!isAiReady || waNotReady)) {
+          setShowOnboarding(true);
+        }
+      });
 
-    api
-      .get<AiUsageSummary>('/dashboard/ai-usage')
-      .then(setAiUsage)
-      .catch(() => {});
+      api
+        .get<AiUsageSummary>('/dashboard/ai-usage')
+        .then(setAiUsage)
+        .catch(() => {});
+    }
     void refreshUnread();
     void refreshCalendarPending();
 
@@ -282,6 +305,16 @@ export default function App() {
     );
   }
 
+  // Se atendente tentar acessar aba restrita, redireciona automaticamente ao Painel do Atendente
+  useEffect(() => {
+    if (!user?.isTeamAgent) return;
+    const allowed: NavTab[] = ['dashboard', 'conversations'];
+    if (user.teamCanViewPipeline) allowed.push('pipeline');
+    if (!allowed.includes(activeTab)) {
+      setActiveTab('dashboard');
+    }
+  }, [user, activeTab]);
+
   const isFullHeightTab = activeTab === 'conversations';
 
   return (
@@ -313,11 +346,14 @@ export default function App() {
       >
         {activeTab === 'dashboard' && (
           <DashboardPage
+            user={user}
             waState={waState}
             campaignRuntime={campaignRuntime}
             onToggleGlobalPause={handleToggleGlobalPause}
             onToggleNewConversationMode={handleToggleNewConversationMode}
             onGoToSettings={() => setActiveTab('settings')}
+            onGoToConversations={() => setActiveTab('conversations')}
+            onGoToPipeline={() => setActiveTab('pipeline')}
             onOpenOnboarding={() => setShowOnboarding(true)}
             onOpenConversation={(convId) => {
               setFocusConversationId(convId);
@@ -327,23 +363,36 @@ export default function App() {
         )}
         {activeTab === 'conversations' && (
           <ConversationsPage
+            user={user}
             waState={waState}
             onUnreadChange={refreshUnread}
             initialConversationId={focusConversationId}
             onConsumedInitialConversation={() => setFocusConversationId(null)}
             canUseCalendar={canUseCalendar}
+            canUsePipeline={canUsePipeline}
             onOpenCalendar={() => setActiveTab('calendar')}
+            onOpenPipeline={() => setActiveTab('pipeline')}
           />
         )}
-        {activeTab === 'rules' && <RulesPage />}
-        {activeTab === 'training' && <TrainingPage />}
-        {activeTab === 'campaigns' && (
+        {activeTab === 'pipeline' && canUsePipeline && (
+          <PipelinePage
+            user={user}
+            onOpenConversation={(convId) => {
+              setFocusConversationId(convId);
+              setActiveTab('conversations');
+            }}
+          />
+        )}
+        {activeTab === 'team' && !isTeamAgent && <TeamPage />}
+        {activeTab === 'rules' && !isTeamAgent && <RulesPage />}
+        {activeTab === 'training' && !isTeamAgent && <TrainingPage />}
+        {activeTab === 'campaigns' && !isTeamAgent && (
           <CampaignsPage
             waState={waState}
             campaignRuntime={campaignRuntime}
           />
         )}
-        {activeTab === 'calendar' && canUseCalendar && (
+        {activeTab === 'calendar' && canUseCalendar && !isTeamAgent && (
           <CalendarPage
             onOpenConversation={(convId) => {
               setFocusConversationId(convId);
@@ -354,14 +403,14 @@ export default function App() {
             onClearOAuthNotice={() => setCalendarOAuthNotice(null)}
           />
         )}
-        {activeTab === 'settings' && <SettingsPage user={user} />}
-        {activeTab === 'guide' && (
+        {activeTab === 'settings' && !isTeamAgent && <SettingsPage user={user} />}
+        {activeTab === 'guide' && !isTeamAgent && (
           <GuidePage
             onNavigate={setActiveTab}
             onOpenOnboarding={() => setShowOnboarding(true)}
           />
         )}
-        {activeTab === 'admin' && (user.isOwner || user.role === 'ADMIN') && (
+        {activeTab === 'admin' && !isTeamAgent && (user.isOwner || user.role === 'ADMIN') && (
           <AdminPage currentUser={user} />
         )}
       </main>

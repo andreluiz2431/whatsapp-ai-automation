@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { config } from '../config';
 import { prisma } from '../db';
+import { isValidCnpj } from './cnpj';
 
 export const SESSION_COOKIE_NAME = 'zapflow_session';
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 dias
@@ -16,6 +17,7 @@ export interface UserModulePermissions {
   vision: boolean;
   audio: boolean;
   calendar: boolean;
+  pipeline: boolean;
 }
 
 export type ModulePermissionKey = keyof UserModulePermissions;
@@ -28,6 +30,7 @@ export const DEFAULT_PERMISSIONS: UserModulePermissions = {
   vision: true,
   audio: true,
   calendar: true,
+  pipeline: true,
 };
 
 export interface AuthUser {
@@ -41,6 +44,17 @@ export interface AuthUser {
   plan: 'FREE' | 'TRIAL' | 'PRO' | 'ENTERPRISE';
   licenseStatus: 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'SUSPENDED';
   licenseExpiresAt: string | null;
+  cnpj: string | null;
+  companyName: string | null;
+  multiAgentEnabled: boolean;
+  isTeamAgent: boolean;
+  workspaceOwnerId: string;
+  workspaceCompanyName: string | null;
+  teamMemberId: string | null;
+  teamAccessScope: 'ALL' | 'SELECTED' | null;
+  teamCanViewPipeline: boolean;
+  teamRoleTitle: string | null;
+  teamBlockReason?: string | null;
   permissions: UserModulePermissions;
 }
 
@@ -57,6 +71,7 @@ export function parsePermissions(raw?: string | null): UserModulePermissions {
       vision: parsed.vision !== undefined ? Boolean(parsed.vision) : true,
       audio: parsed.audio !== undefined ? Boolean(parsed.audio) : true,
       calendar: parsed.calendar !== undefined ? Boolean(parsed.calendar) : true,
+      pipeline: parsed.pipeline !== undefined ? Boolean(parsed.pipeline) : true,
     };
   } catch {
     return { ...DEFAULT_PERMISSIONS };
@@ -75,6 +90,7 @@ export function serializePermissions(
     vision: partial?.vision !== undefined ? Boolean(partial.vision) : true,
     audio: partial?.audio !== undefined ? Boolean(partial.audio) : true,
     calendar: partial?.calendar !== undefined ? Boolean(partial.calendar) : true,
+    pipeline: partial?.pipeline !== undefined ? Boolean(partial.pipeline) : true,
   };
   return JSON.stringify(normalized);
 }
@@ -84,8 +100,14 @@ export function isUserAdmin(user: Pick<AuthUser, 'isOwner' | 'role'>): boolean {
 }
 
 export function getUserAccessBlockReason(
-  user: Pick<AuthUser, 'isOwner' | 'role' | 'status' | 'licenseStatus' | 'licenseExpiresAt'>
+  user: Pick<
+    AuthUser,
+    'isOwner' | 'role' | 'status' | 'licenseStatus' | 'licenseExpiresAt' | 'teamBlockReason'
+  >
 ): string | null {
+  if (user.teamBlockReason) {
+    return user.teamBlockReason;
+  }
   if (isUserAdmin(user)) return null;
   if (user.status === 'SUSPENDED') {
     return 'Sua conta foi suspensa pelo administrador.';
@@ -119,6 +141,9 @@ export function formatAuthUser(dbUser: {
   plan: string;
   licenseStatus: string;
   licenseExpiresAt: Date | null;
+  cnpj?: string | null;
+  companyName?: string | null;
+  multiAgentEnabled?: boolean;
   permissionsJson: string;
 }): AuthUser {
   const role: 'ADMIN' | 'USER' =
@@ -140,6 +165,17 @@ export function formatAuthUser(dbUser: {
     licenseExpiresAt: dbUser.licenseExpiresAt
       ? dbUser.licenseExpiresAt.toISOString()
       : null,
+    cnpj: dbUser.cnpj || null,
+    companyName: dbUser.companyName || null,
+    multiAgentEnabled: Boolean(dbUser.multiAgentEnabled),
+    isTeamAgent: false,
+    workspaceOwnerId: dbUser.id,
+    workspaceCompanyName: dbUser.companyName || null,
+    teamMemberId: null,
+    teamAccessScope: null,
+    teamCanViewPipeline: false,
+    teamRoleTitle: null,
+    teamBlockReason: null,
     permissions,
   };
 }
@@ -318,11 +354,9 @@ export function clearSessionCookie(res: Response): void {
   res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
 }
 
-export async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
-  const verified = verifySessionToken(token);
-  if (!verified) return null;
-  const user = await prisma.user.findUnique({
-    where: { id: verified.userId },
+export async function resolveAuthUserById(userId: string): Promise<AuthUser | null> {
+  const dbUser = await prisma.user.findUnique({
+    where: { id: userId },
     select: {
       id: true,
       email: true,
@@ -334,10 +368,168 @@ export async function resolveUserFromToken(token: string): Promise<AuthUser | nu
       plan: true,
       licenseStatus: true,
       licenseExpiresAt: true,
+      cnpj: true,
+      companyName: true,
+      multiAgentEnabled: true,
       permissionsJson: true,
     },
   });
-  return user ? formatAuthUser(user) : null;
+  if (!dbUser) return null;
+
+  const formatted = formatAuthUser(dbUser);
+
+  // Administradores / dono da plataforma não são redirecionados para painel de atendente
+  if (isUserAdmin(formatted)) {
+    return formatted;
+  }
+
+  // Verifica se existe pré-cadastro ou vínculo como atendente de alguma empresa
+  const membership = await prisma.teamMember.findFirst({
+    where: {
+      OR: [{ memberUserId: dbUser.id }, { email: dbUser.email.toLowerCase() }],
+    },
+    include: {
+      owner: {
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          avatarUrl: true,
+          isOwner: true,
+          role: true,
+          status: true,
+          plan: true,
+          licenseStatus: true,
+          licenseExpiresAt: true,
+          cnpj: true,
+          companyName: true,
+          multiAgentEnabled: true,
+          permissionsJson: true,
+        },
+      },
+    },
+  });
+
+  if (!membership) {
+    return formatted;
+  }
+
+  // Vincula automaticamente o memberUserId no primeiro acesso após pré-cadastro por e-mail
+  if (membership.memberUserId !== dbUser.id) {
+    await prisma.teamMember
+      .update({
+        where: { id: membership.id },
+        data: { memberUserId: dbUser.id },
+      })
+      .catch(() => {});
+  }
+
+  const ownerFormatted = formatAuthUser(membership.owner);
+  let teamBlockReason: string | null = null;
+
+  if (!membership.isActive) {
+    teamBlockReason =
+      'Seu acesso como atendente foi pausado pelo responsável da empresa.';
+  } else if (
+    !membership.owner.multiAgentEnabled ||
+    !isValidCnpj(membership.owner.cnpj)
+  ) {
+    teamBlockReason =
+      'O módulo Multi-Atendente da empresa vinculada está desabilitado no momento.';
+  } else {
+    const ownerBlock = getUserAccessBlockReason(ownerFormatted);
+    if (ownerBlock) {
+      teamBlockReason = `A conta principal da empresa está temporariamente indisponível: ${ownerBlock}`;
+    }
+  }
+
+  const ownerCanPipeline =
+    isUserAdmin(ownerFormatted) || ownerFormatted.permissions.pipeline;
+
+  return {
+    ...formatted,
+    isTeamAgent: true,
+    workspaceOwnerId: membership.ownerUserId,
+    workspaceCompanyName:
+      membership.owner.companyName || membership.owner.name,
+    teamMemberId: membership.id,
+    teamAccessScope:
+      membership.accessScope === 'SELECTED' ? 'SELECTED' : 'ALL',
+    teamCanViewPipeline: Boolean(membership.canViewPipeline && ownerCanPipeline),
+    teamRoleTitle: membership.roleTitle || 'Atendente',
+    teamBlockReason,
+    permissions: {
+      conversations: true,
+      pipeline: Boolean(membership.canViewPipeline && ownerCanPipeline),
+      rules: false,
+      training: false,
+      campaigns: false,
+      vision: false,
+      audio: false,
+      calendar: false,
+    },
+  };
+}
+
+export async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
+  const verified = verifySessionToken(token);
+  if (!verified) return null;
+  return resolveAuthUserById(verified.userId);
+}
+
+export function getWorkspaceUserId(req: Request): string {
+  return req.user!.workspaceOwnerId || req.user!.id;
+}
+
+export function rejectTeamAgent(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  if (req.user?.isTeamAgent) {
+    res.status(403).json({
+      error:
+        'Acesso restrito ao dono da conta. Atendentes não têm permissão para alterar configurações ou gerenciar o WhatsApp/IA.',
+    });
+    return;
+  }
+  next();
+}
+
+export async function getAllowedConversationIdsForAgent(
+  user: AuthUser
+): Promise<string[] | null> {
+  if (!user.isTeamAgent || user.teamAccessScope !== 'SELECTED' || !user.teamMemberId) {
+    return null;
+  }
+
+  const [explicitAssignments, directlyAssigned] = await Promise.all([
+    prisma.teamMemberConversation.findMany({
+      where: { teamMemberId: user.teamMemberId },
+      select: { conversationId: true },
+    }),
+    prisma.conversation.findMany({
+      where: {
+        userId: user.workspaceOwnerId,
+        assignedToUserId: user.id,
+      },
+      select: { id: true },
+    }),
+  ]);
+
+  const set = new Set<string>();
+  for (const row of explicitAssignments) set.add(row.conversationId);
+  for (const row of directlyAssigned) set.add(row.id);
+  return Array.from(set);
+}
+
+export async function canAgentAccessConversation(
+  user: AuthUser,
+  conversationId: string
+): Promise<boolean> {
+  const allowed = await getAllowedConversationIdsForAgent(user);
+  if (allowed === null) return true;
+  return allowed.includes(conversationId);
 }
 
 export async function requireAuth(
@@ -396,6 +588,7 @@ const MODULE_LABELS: Record<ModulePermissionKey, string> = {
   vision: 'Leitura de Imagens (Visão IA)',
   audio: 'Transcrição de Áudios (Áudio IA)',
   calendar: 'Agenda Google (Assistente IA)',
+  pipeline: 'Pipeline Visual (Kanban)',
 };
 
 export function requireModule(moduleKey: ModulePermissionKey) {

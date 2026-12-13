@@ -1,15 +1,16 @@
 import { Router } from 'express';
 import { prisma } from '../db';
 import { logActivity } from '../services/activityLog';
+import { getWorkspaceUserId, rejectTeamAgent } from '../services/authService';
 import { whatsappManager } from '../services/whatsappService';
 
 export const whatsappRouter = Router();
 
 whatsappRouter.get('/status', async (req, res) => {
   try {
-    const userId = req.user!.id;
+    const userId = getWorkspaceUserId(req);
     const state = await whatsappManager.getSession(userId).getState();
-    res.json(state);
+    res.json(req.user?.isTeamAgent ? { ...state, qrDataUrl: null } : state);
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Erro ao obter status.',
@@ -17,7 +18,7 @@ whatsappRouter.get('/status', async (req, res) => {
   }
 });
 
-whatsappRouter.post('/connect', async (req, res) => {
+whatsappRouter.post('/connect', rejectTeamAgent, async (req, res) => {
   try {
     const userId = req.user!.id;
     const session = whatsappManager.getSession(userId);
@@ -31,7 +32,7 @@ whatsappRouter.post('/connect', async (req, res) => {
   }
 });
 
-whatsappRouter.post('/disconnect', async (req, res) => {
+whatsappRouter.post('/disconnect', rejectTeamAgent, async (req, res) => {
   try {
     const userId = req.user!.id;
     const clearSession = Boolean(req.body?.clearSession);
@@ -46,7 +47,7 @@ whatsappRouter.post('/disconnect', async (req, res) => {
   }
 });
 
-whatsappRouter.post('/repair-sessions', async (req, res) => {
+whatsappRouter.post('/repair-sessions', rejectTeamAgent, async (req, res) => {
   try {
     const userId = req.user!.id;
     const session = whatsappManager.getSession(userId);
@@ -63,7 +64,7 @@ whatsappRouter.post('/repair-sessions', async (req, res) => {
   }
 });
 
-whatsappRouter.post('/pause-global', async (req, res) => {
+whatsappRouter.post('/pause-global', rejectTeamAgent, async (req, res) => {
   try {
     const userId = req.user!.id;
     const paused = Boolean(req.body?.paused);
@@ -92,7 +93,7 @@ whatsappRouter.post('/pause-global', async (req, res) => {
   }
 });
 
-whatsappRouter.post('/new-conversation-mode', async (req, res) => {
+whatsappRouter.post('/new-conversation-mode', rejectTeamAgent, async (req, res) => {
   try {
     const userId = req.user!.id;
     const rawMode = String(req.body?.mode || '').trim().toUpperCase();

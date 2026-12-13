@@ -1,11 +1,13 @@
 import {
   Ban,
+  Building2,
   Calendar,
   CheckCircle2,
   Cpu,
   Edit3,
   Eye,
   GraduationCap,
+  Kanban,
   KeyRound,
   Megaphone,
   MessageSquare,
@@ -89,6 +91,12 @@ const MODULE_META: Array<{
     desc: 'Consulta horários livres e sugere eventos no Google Agenda',
     icon: Calendar,
   },
+  {
+    key: 'pipeline',
+    label: 'Pipeline Visual (Kanban)',
+    desc: 'Funis customizáveis, SLA, campos personalizados, tarefas e anexos',
+    icon: Kanban,
+  },
 ];
 
 const DEFAULT_PERMS: UserModulePermissions = {
@@ -99,6 +107,7 @@ const DEFAULT_PERMS: UserModulePermissions = {
   vision: true,
   audio: true,
   calendar: true,
+  pipeline: true,
 };
 
 function formatCompact(n: number): string {
@@ -168,6 +177,9 @@ export function AdminPage({ currentUser }: Props) {
     dailyAiRequestLimit: 250,
     adminNotes: '',
     newPassword: '',
+    cnpj: '',
+    companyName: '',
+    multiAgentEnabled: false,
     permissions: { ...DEFAULT_PERMS },
   });
   const [savingEdit, setSavingEdit] = useState(false);
@@ -254,7 +266,10 @@ export function AdminPage({ currentUser }: Props) {
       dailyAiRequestLimit: u.dailyAiRequestLimit || 250,
       adminNotes: u.adminNotes || '',
       newPassword: '',
-      permissions: { ...u.permissions },
+      cnpj: u.cnpjFormatted || u.cnpj || '',
+      companyName: u.companyName || '',
+      multiAgentEnabled: Boolean(u.multiAgentEnabled),
+      permissions: { ...DEFAULT_PERMS, ...u.permissions },
     });
   };
 
@@ -274,6 +289,9 @@ export function AdminPage({ currentUser }: Props) {
           : null,
         dailyAiRequestLimit: editForm.dailyAiRequestLimit,
         adminNotes: editForm.adminNotes,
+        cnpj: editForm.cnpj.trim(),
+        companyName: editForm.companyName.trim(),
+        multiAgentEnabled: editForm.multiAgentEnabled,
         permissions: editForm.permissions,
         ...(editForm.newPassword.trim()
           ? { newPassword: editForm.newPassword.trim() }
@@ -730,6 +748,17 @@ export function AdminPage({ currentUser }: Props) {
                         <span className="rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
                           Plano: {u.plan}
                         </span>
+                        {u.multiAgentEnabled ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
+                            <Building2 className="h-2.5 w-2.5" />
+                            Multi-Atendente ({u.teamMembersCount || 0})
+                          </span>
+                        ) : u.cnpjFormatted ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
+                            <Building2 className="h-2.5 w-2.5" />
+                            CNPJ {u.cnpjFormatted} • Aguardando liberação
+                          </span>
+                        ) : null}
                         {expDate && (
                           <span
                             className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -1246,6 +1275,90 @@ export function AdminPage({ currentUser }: Props) {
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Multi-Atendente (CNPJ Único & Habilitação Admin) */}
+            <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <Building2 className="h-4 w-4 text-emerald-400" />
+                  Módulo Multi-Atendente (Empresa &amp; CNPJ)
+                </p>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    editForm.multiAgentEnabled
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {editForm.multiAgentEnabled ? 'Habilitado' : 'Desabilitado'}
+                </span>
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">
+                    CNPJ Válido e Único (14 dígitos)
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.cnpj}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEditForm({
+                        ...editForm,
+                        cnpj: val,
+                        ...(val.replace(/\D/g, '').length < 14
+                          ? { multiAgentEnabled: false }
+                          : {}),
+                      });
+                    }}
+                    placeholder="00.000.000/0001-00"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">
+                    Razão Social / Nome da Empresa
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.companyName}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, companyName: e.target.value })
+                    }
+                    placeholder="Nome da empresa"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                  />
+                </div>
+              </div>
+              <label
+                className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-xs ${
+                  editForm.cnpj.replace(/\D/g, '').length === 14
+                    ? 'cursor-pointer border-emerald-500/30 bg-emerald-500/5'
+                    : 'cursor-not-allowed border-slate-800 bg-slate-900/50 opacity-60'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={editForm.cnpj.replace(/\D/g, '').length !== 14}
+                  checked={editForm.multiAgentEnabled}
+                  onChange={(e) =>
+                    setEditForm({
+                      ...editForm,
+                      multiAgentEnabled: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 accent-emerald-500"
+                />
+                <div>
+                  <p className="font-semibold text-white">
+                    Habilitar módulo Multi-Atendente para esta conta
+                  </p>
+                  <p className="text-[10px] text-slate-400">
+                    Só pode ser ativado quando a conta possuir um CNPJ válido (14 dígitos) e único no sistema.
+                  </p>
+                </div>
+              </label>
             </div>
 
             {/* Permissões de Módulos */}

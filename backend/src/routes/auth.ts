@@ -4,10 +4,10 @@ import { ensureUserDefaults, prisma } from '../db';
 import {
   clearSessionCookie,
   extractTokenFromHeaders,
-  formatAuthUser,
   getSystemConfig,
   getUserAccessBlockReason,
   hashPassword,
+  resolveAuthUserById,
   resolveUserFromToken,
   serializePermissions,
   setSessionCookie,
@@ -78,19 +78,22 @@ authRouter.post('/register', async (req, res) => {
       return;
     }
 
-    const [userCount, sysCfg] = await Promise.all([
+    const [userCount, sysCfg, preRegisteredMember] = await Promise.all([
       prisma.user.count(),
       getSystemConfig(),
+      prisma.teamMember.findUnique({ where: { email } }),
     ]);
     const isOwner =
       config.ownerEmail ? email === config.ownerEmail : userCount === 0;
     const initialStatus =
-      !isOwner && sysCfg.requireAdminApproval ? 'PENDING' : 'ACTIVE';
+      !isOwner && !preRegisteredMember && sysCfg.requireAdminApproval
+        ? 'PENDING'
+        : 'ACTIVE';
     const initialPlan = isOwner ? 'ENTERPRISE' : sysCfg.defaultNewUserPlan;
     const initialLicenseStatus =
       !isOwner && initialPlan === 'TRIAL' ? 'TRIAL' : 'ACTIVE';
     const initialExpiresAt =
-      !isOwner && sysCfg.defaultTrialDays > 0
+      !isOwner && !preRegisteredMember && sysCfg.defaultTrialDays > 0
         ? new Date(Date.now() + sysCfg.defaultTrialDays * 24 * 60 * 60 * 1000)
         : null;
 
@@ -111,27 +114,37 @@ authRouter.post('/register', async (req, res) => {
         lastLoginAt: initialStatus === 'ACTIVE' ? new Date() : null,
       },
     });
-    const user = formatAuthUser(createdUser);
 
-    await ensureUserDefaults(user.id, isOwner);
+    if (preRegisteredMember) {
+      await prisma.teamMember.update({
+        where: { id: preRegisteredMember.id },
+        data: { memberUserId: createdUser.id },
+      });
+    } else {
+      await ensureUserDefaults(createdUser.id, isOwner);
+    }
+
+    const user = (await resolveAuthUserById(createdUser.id))!;
+
     if (isOwner) {
       const mig = await migrateLegacyDataForOwner(user.id);
       if (mig.migratedSession) {
         void whatsappManager.getSession(user.id).connect();
       }
     }
+
     await logActivity(
-      user.id,
+      user.workspaceOwnerId,
       'SYSTEM',
-      `Conta criada para ${user.email} (${initialStatus === 'PENDING' ? 'aguardando aprovação do administrador' : 'ativa e isolada'}).`,
+      user.isTeamAgent
+        ? `Atendente ${user.name} (${user.email}) concluiu o primeiro acesso à equipe.`
+        : `Conta criada para ${user.email} (${initialStatus === 'PENDING' ? 'aguardando aprovação do administrador' : 'ativa e isolada'}).`,
       'SUCCESS'
     );
 
-    if (initialStatus === 'PENDING') {
-      res.status(403).json({
-        error:
-          'Conta criada! Aguarde a aprovação do administrador para acessar o painel.',
-      });
+    const blockReason = getUserAccessBlockReason(user);
+    if (blockReason) {
+      res.status(403).json({ error: blockReason });
       return;
     }
 
@@ -156,7 +169,11 @@ authRouter.post('/login', async (req, res) => {
       return;
     }
 
-    const formatted = formatAuthUser(dbUser);
+    const formatted = await resolveAuthUserById(dbUser.id);
+    if (!formatted) {
+      res.status(401).json({ error: 'Conta não encontrada.' });
+      return;
+    }
     const blockReason = getUserAccessBlockReason(formatted);
     if (blockReason) {
       res.status(403).json({ error: blockReason });
@@ -168,11 +185,13 @@ authRouter.post('/login', async (req, res) => {
       data: { lastLoginAt: new Date() },
     });
 
-    await ensureUserDefaults(dbUser.id, dbUser.isOwner);
-    if (dbUser.isOwner) {
-      const mig = await migrateLegacyDataForOwner(dbUser.id);
-      if (mig.migratedSession) {
-        void whatsappManager.getSession(dbUser.id).connect();
+    if (!formatted.isTeamAgent) {
+      await ensureUserDefaults(dbUser.id, dbUser.isOwner);
+      if (dbUser.isOwner) {
+        const mig = await migrateLegacyDataForOwner(dbUser.id);
+        if (mig.migratedSession) {
+          void whatsappManager.getSession(dbUser.id).connect();
+        }
       }
     }
     const token = signSessionToken(dbUser.id);
@@ -203,20 +222,23 @@ authRouter.post('/google', async (req, res) => {
     });
 
     if (!user) {
-      const [userCount, sysCfg] = await Promise.all([
+      const [userCount, sysCfg, preRegisteredMember] = await Promise.all([
         prisma.user.count(),
         getSystemConfig(),
+        prisma.teamMember.findUnique({ where: { email: profile.email } }),
       ]);
       const isOwner = config.ownerEmail
         ? profile.email === config.ownerEmail
         : userCount === 0;
       const initialStatus =
-        !isOwner && sysCfg.requireAdminApproval ? 'PENDING' : 'ACTIVE';
+        !isOwner && !preRegisteredMember && sysCfg.requireAdminApproval
+          ? 'PENDING'
+          : 'ACTIVE';
       const initialPlan = isOwner ? 'ENTERPRISE' : sysCfg.defaultNewUserPlan;
       const initialLicenseStatus =
         !isOwner && initialPlan === 'TRIAL' ? 'TRIAL' : 'ACTIVE';
       const initialExpiresAt =
-        !isOwner && sysCfg.defaultTrialDays > 0
+        !isOwner && !preRegisteredMember && sysCfg.defaultTrialDays > 0
           ? new Date(Date.now() + sysCfg.defaultTrialDays * 24 * 60 * 60 * 1000)
           : null;
 
@@ -238,7 +260,14 @@ authRouter.post('/google', async (req, res) => {
           lastLoginAt: initialStatus === 'ACTIVE' ? new Date() : null,
         },
       });
-      await ensureUserDefaults(user.id, isOwner);
+      if (preRegisteredMember) {
+        await prisma.teamMember.update({
+          where: { id: preRegisteredMember.id },
+          data: { memberUserId: user.id },
+        });
+      } else {
+        await ensureUserDefaults(user.id, isOwner);
+      }
       if (isOwner) {
         const mig = await migrateLegacyDataForOwner(user.id);
         if (mig.migratedSession) {
@@ -246,14 +275,16 @@ authRouter.post('/google', async (req, res) => {
         }
       }
       await logActivity(
-        user.id,
+        preRegisteredMember ? preRegisteredMember.ownerUserId : user.id,
         'SYSTEM',
-        `Conta Google conectada (${user.email}). Ambiente isolado criado!`,
+        preRegisteredMember
+          ? `Atendente ${user.name} (${user.email}) entrou via Google na equipe.`
+          : `Conta Google conectada (${user.email}). Ambiente isolado criado!`,
         'SUCCESS'
       );
     } else {
-      const preCheck = formatAuthUser(user);
-      const blockReason = getUserAccessBlockReason(preCheck);
+      const preCheck = await resolveAuthUserById(user.id);
+      const blockReason = preCheck ? getUserAccessBlockReason(preCheck) : null;
       if (blockReason) {
         res.status(403).json({ error: blockReason });
         return;
@@ -268,16 +299,22 @@ authRouter.post('/google', async (req, res) => {
           lastLoginAt: new Date(),
         },
       });
-      await ensureUserDefaults(user.id, user.isOwner);
-      if (user.isOwner) {
-        const mig = await migrateLegacyDataForOwner(user.id);
-        if (mig.migratedSession) {
-          void whatsappManager.getSession(user.id).connect();
+      if (!preCheck?.isTeamAgent) {
+        await ensureUserDefaults(user.id, user.isOwner);
+        if (user.isOwner) {
+          const mig = await migrateLegacyDataForOwner(user.id);
+          if (mig.migratedSession) {
+            void whatsappManager.getSession(user.id).connect();
+          }
         }
       }
     }
 
-    const formatted = formatAuthUser(user);
+    const formatted = await resolveAuthUserById(user.id);
+    if (!formatted) {
+      res.status(401).json({ error: 'Conta não encontrada.' });
+      return;
+    }
     const blockReason = getUserAccessBlockReason(formatted);
     if (blockReason) {
       res.status(403).json({ error: blockReason });

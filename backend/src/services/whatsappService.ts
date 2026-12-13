@@ -1223,7 +1223,8 @@ class UserWhatsAppSession {
 
   public async sendManualMessage(
     conversationId: string,
-    body: string
+    body: string,
+    senderMeta?: { userId?: string; name?: string }
   ): Promise<{
     message: Awaited<ReturnType<typeof prisma.message.create>>;
     autoPausedAi: boolean;
@@ -1250,6 +1251,8 @@ class UserWhatsAppSession {
         waMessageId: waMessageId || undefined,
         direction: 'OUTBOUND',
         senderType: 'HUMAN',
+        senderUserId: senderMeta?.userId || null,
+        senderName: senderMeta?.name || null,
         body,
         status: 'SENT',
       },
@@ -1300,7 +1303,7 @@ class UserWhatsAppSession {
     await logActivity(
       this.userId,
       'WHATSAPP',
-      `Mensagem manual enviada para ${conversation.contact.name || conversation.contact.phone}${
+      `Mensagem manual enviada${senderMeta?.name ? ` por ${senderMeta.name}` : ''} para ${conversation.contact.name || conversation.contact.phone}${
         autoPausedAi ? ' (IA pausada automaticamente neste chat)' : ''
       }.`,
       'INFO'
