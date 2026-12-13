@@ -5,6 +5,7 @@ export interface UserModulePermissions {
   campaigns: boolean;
   vision: boolean;
   audio: boolean;
+  calendar: boolean;
 }
 
 export type UserRole = 'ADMIN' | 'USER';
@@ -418,4 +419,94 @@ export interface AppSettings {
   offHoursMessage: string;
   offHoursTemplatesJson?: string;
   offHoursCooldownMin: number;
+}
+
+export interface CalendarConfigState {
+  enabled: boolean;
+  autoDetectFromChats: boolean;
+  injectAvailabilityToAi: boolean;
+  googleClientId: string;
+  hasUserClientSecret: boolean;
+  hasServerOAuth: boolean;
+  oauthReady: boolean;
+  oauthSource: 'user' | 'server' | 'missing';
+  isConnected: boolean;
+  googleEmail: string | null;
+  calendarId: string;
+  calendarName: string;
+  timezone: string;
+  defaultDurationMin: number;
+  reminderMinutes: number[];
+  emailReminderMinutes: number;
+  redirectUri: string;
+}
+
+export interface CalendarConflictCheck {
+  checked: boolean;
+  hasConflict: boolean;
+  conflicts: Array<{
+    id: string;
+    title: string;
+    start: string;
+    end: string;
+    htmlLink: string;
+  }>;
+  error?: string;
+}
+
+export interface CalendarEventSuggestion {
+  id: string;
+  conversationId: string | null;
+  contactName: string | null;
+  contactPhone: string | null;
+  title: string;
+  description: string;
+  location: string;
+  startAt: string;
+  endAt: string;
+  timezone: string;
+  reminderMinutes: number[];
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  confidenceNote: string | null;
+  googleEventId: string | null;
+  googleEventLink: string | null;
+  createdAt: string;
+  updatedAt: string;
+  conflictCheck?: CalendarConflictCheck;
+}
+
+export interface GoogleCalendarEventItem {
+  id: string;
+  title: string;
+  description: string;
+  location: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  htmlLink: string;
+  status: string;
+  transparency: string;
+}
+
+export interface CalendarListOption {
+  id: string;
+  summary: string;
+  primary: boolean;
+  timeZone?: string;
+  backgroundColor?: string;
+}
+
+export interface CalendarOverviewResponse {
+  config: CalendarConfigState;
+  pendingCount: number;
+  suggestions: CalendarEventSuggestion[];
+  upcomingEvents: GoogleCalendarEventItem[];
+  calendarSyncError: string | null;
+  recentConversations: Array<{
+    id: string;
+    contactName: string;
+    contactPhone: string;
+    lastMessagePreview: string | null;
+    lastMessageAt: string;
+  }>;
 }

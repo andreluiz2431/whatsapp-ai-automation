@@ -83,6 +83,12 @@ const MODULE_META: Array<{
     desc: 'Transcrição de mensagens de voz',
     icon: Mic,
   },
+  {
+    key: 'calendar',
+    label: 'Agenda Google (IA)',
+    desc: 'Consulta horários livres e sugere eventos no Google Agenda',
+    icon: Calendar,
+  },
 ];
 
 const DEFAULT_PERMS: UserModulePermissions = {
@@ -92,6 +98,7 @@ const DEFAULT_PERMS: UserModulePermissions = {
   campaigns: true,
   vision: true,
   audio: true,
+  calendar: true,
 };
 
 function formatCompact(n: number): string {
@@ -782,7 +789,7 @@ export function AdminPage({ currentUser }: Props) {
                                 : 'Sem API Key'}
                         </span>
                         <span className="rounded-md bg-slate-800/80 px-2 py-0.5 text-slate-300">
-                          Módulos: {enabledModulesCount}/6
+                          Módulos: {enabledModulesCount}/{MODULE_META.length}
                         </span>
                         {u.adminNotes && (
                           <span className="max-w-xs truncate rounded-md bg-slate-950 px-2 py-0.5 text-slate-400">

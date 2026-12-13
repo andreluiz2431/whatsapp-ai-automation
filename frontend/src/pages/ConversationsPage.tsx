@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BellRing,
   Bot,
+  CalendarPlus,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -103,6 +104,8 @@ interface Props {
   onUnreadChange: () => void;
   initialConversationId?: string | null;
   onConsumedInitialConversation?: () => void;
+  canUseCalendar?: boolean;
+  onOpenCalendar?: () => void;
 }
 
 export function ConversationsPage({
@@ -110,6 +113,8 @@ export function ConversationsPage({
   onUnreadChange,
   initialConversationId,
   onConsumedInitialConversation,
+  canUseCalendar = false,
+  onOpenCalendar,
 }: Props) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -124,6 +129,7 @@ export function ConversationsPage({
   const [sending, setSending] = useState(false);
   const [aiReplying, setAiReplying] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
+  const [detectingCalendar, setDetectingCalendar] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [showTagsPanel, setShowTagsPanel] = useState(false);
   const [showNewModal, setShowNewModal] = useState(false);
@@ -284,6 +290,46 @@ export function ConversationsPage({
       alert(err instanceof Error ? err.message : 'Erro ao enviar mensagem.');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleDetectCalendarEvent = async () => {
+    if (!selectedConv || detectingCalendar) return;
+    setDetectingCalendar(true);
+    try {
+      const res = await api.post<{
+        detected: boolean;
+        updatedExisting?: boolean;
+        reason?: string;
+        suggestion?: { title: string; startAt: string };
+      }>(`/calendar/detect/${selectedConv.id}`);
+      if (res.detected && res.suggestion) {
+        const when = new Date(res.suggestion.startAt).toLocaleString('pt-BR', {
+          day: '2-digit',
+          month: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        const go = confirm(
+          `Sugestão de evento ${res.updatedExisting ? 'atualizada' : 'criada'}: "${res.suggestion.title}" (${when}).\n\nDeseja abrir a aba Agenda Google para revisar e aprovar agora?`
+        );
+        if (go && onOpenCalendar) {
+          onOpenCalendar();
+        }
+      } else {
+        alert(
+          res.reason ||
+            'Nenhum compromisso com data e horário definidos foi detectado nesta conversa.'
+        );
+      }
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao detectar compromisso para a Agenda Google.'
+      );
+    } finally {
+      setDetectingCalendar(false);
     }
   };
 
@@ -1313,6 +1359,18 @@ export function ConversationsPage({
                   <Bot className="h-3.5 w-3.5" />
                   {aiReplying ? 'Respondendo...' : 'Responder IA'}
                 </button>
+
+                {canUseCalendar && (
+                  <button
+                    onClick={() => void handleDetectCalendarEvent()}
+                    disabled={detectingCalendar}
+                    title="Analisa esta conversa com IA e cria uma sugestão de evento na Agenda Google para você aprovar"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
+                  >
+                    <CalendarPlus className="h-3.5 w-3.5" />
+                    {detectingCalendar ? 'Detectando...' : 'Agendar'}
+                  </button>
+                )}
 
                 <button
                   onClick={handleSummarize}

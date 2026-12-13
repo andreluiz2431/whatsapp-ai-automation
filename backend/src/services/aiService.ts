@@ -2,6 +2,13 @@ import { AiRule, AiTrainingExample, UserSettings } from '@prisma/client';
 import { config } from '../config';
 import { ensureUserDefaults, prisma } from '../db';
 import { emitUserEvent, logActivity } from './activityLog';
+import { parsePermissions } from './authService';
+import {
+  CalendarConflictResult,
+  checkGoogleCalendarConflicts,
+  getCalendarAvailabilityPromptBlock,
+  getOrCreateCalendarConfig,
+} from './googleCalendarService';
 
 export type AiProviderType = 'gemini' | 'groq' | 'ollama';
 
@@ -72,6 +79,7 @@ export interface ConversationRuntimeContext {
   currentTimeBrt: string;
   campaignName?: string | null;
   campaignPrompt?: string | null;
+  calendarAvailabilityBlock?: string | null;
 }
 
 function getStartOfTodayBrt(now = new Date()): Date {
@@ -766,6 +774,9 @@ function buildSystemPrompt(
     '### INFORMAÇÕES DE CONTEXTO / BASE DE CONHECIMENTO',
     knowledge,
     examplesBlock,
+    runtimeContext?.calendarAvailabilityBlock
+      ? `\n${runtimeContext.calendarAvailabilityBlock}`
+      : '',
     '',
     '### CONDIÇÃO DE PARADA / TRANSFERÊNCIA PARA HUMANO',
     stopCondition,
@@ -1642,6 +1653,25 @@ export async function generateConversationReply(
     })
     .join('\n');
 
+  let calendarAvailabilityBlock: string | null = null;
+  try {
+    const ownerUser = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { isOwner: true, role: true, permissionsJson: true },
+    });
+    const canUseCalendar =
+      ownerUser &&
+      (ownerUser.isOwner ||
+        ownerUser.role === 'ADMIN' ||
+        parsePermissions(ownerUser.permissionsJson).calendar !== false);
+    if (canUseCalendar) {
+      calendarAvailabilityBlock =
+        await getCalendarAvailabilityPromptBlock(userId);
+    }
+  } catch {
+    calendarAvailabilityBlock = null;
+  }
+
   const runtimeContext: ConversationRuntimeContext = {
     alreadySentToday,
     recent20MinTranscript,
@@ -1649,6 +1679,7 @@ export async function generateConversationReply(
     currentTimeBrt: formatBrtTime(now),
     campaignName: conversation.campaignName,
     campaignPrompt: conversation.campaignAiPrompt,
+    calendarAvailabilityBlock,
   };
 
   const style = resolveResponseStyle(rule, settings);
@@ -3167,5 +3198,324 @@ export async function suggestTrainingExamplesFromExisting(
       String(parsed.coverageSummary || '').trim() ||
       `Sugestões geradas com base nos seus ${allExamples.length} exemplo(s) já cadastrados.`,
     basedOnCount: allExamples.length,
+  };
+}
+
+const CALENDAR_INTENT_REGEX =
+  /(reuni[aã]o|reuniao|agend|marcar|hor[aá]rio|amanh[aã]|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo|lembrete|consulta|visita|call|meet|zoom|combinado|confirmado|dia\s+\d{1,2}|\d{1,2}\s*(h|hs|hrs|horas)|:\d{2})/i;
+
+export interface CalendarDetectionResult {
+  detected: boolean;
+  updatedExisting?: boolean;
+  reason?: string;
+  suggestion?: Awaited<ReturnType<typeof prisma.calendarEventSuggestion.create>>;
+  conflictCheck?: CalendarConflictResult;
+}
+
+/**
+ * Analisa as mensagens recentes de uma conversa para detectar compromissos/reuniões combinados
+ * e gera (ou atualiza) um rascunho/sugestão pendente para aprovação com 1 clique antes de ir ao Google Agenda.
+ */
+export async function detectCalendarSuggestionFromConversation(
+  userId: string,
+  conversationId: string,
+  manualTrigger = false
+): Promise<CalendarDetectionResult> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { isOwner: true, role: true, permissionsJson: true },
+  });
+  if (!user) return { detected: false, reason: 'Usuário não encontrado.' };
+
+  const canUseCalendar =
+    user.isOwner ||
+    user.role === 'ADMIN' ||
+    parsePermissions(user.permissionsJson).calendar !== false;
+  if (!canUseCalendar) {
+    if (manualTrigger) {
+      throw new Error('Módulo Agenda Google não habilitado para sua conta.');
+    }
+    return { detected: false, reason: 'Módulo desabilitado.' };
+  }
+
+  const calCfg = await getOrCreateCalendarConfig(userId);
+  if (!manualTrigger && (!calCfg.enabled || !calCfg.autoDetectFromChats)) {
+    return { detected: false, reason: 'Detecção automática desativada.' };
+  }
+
+  const conv = await prisma.conversation.findFirst({
+    where: { id: conversationId, userId },
+    include: {
+      contact: true,
+      messages: {
+        orderBy: { createdAt: 'desc' },
+        take: 16,
+      },
+    },
+  });
+  if (!conv || conv.messages.length === 0) {
+    return { detected: false, reason: 'Conversa sem mensagens.' };
+  }
+
+  const ordered = [...conv.messages].reverse();
+  const recentWindowText = ordered
+    .slice(-6)
+    .map((m) => m.body)
+    .join(' ');
+
+  // No modo automático, só chama a IA se houver sinais claros de agendamento/horário/data para economizar recursos
+  if (!manualTrigger && !CALENDAR_INTENT_REGEX.test(recentWindowText)) {
+    return { detected: false, reason: 'Sem menção a data/horário/compromisso.' };
+  }
+
+  const existingSuggestions = await prisma.calendarEventSuggestion.findMany({
+    where: {
+      userId,
+      conversationId,
+      status: { in: ['PENDING', 'APPROVED'] },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 5,
+  });
+
+  const tz = calCfg.timezone || 'America/Sao_Paulo';
+  const now = new Date();
+  const fullNowFmt = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: tz,
+    weekday: 'long',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const isoDateNow = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+
+  const contactLabel = conv.contact.name || conv.contact.phone;
+  const transcript = ordered
+    .map((m) => {
+      const who =
+        m.direction === 'INBOUND'
+          ? `Cliente (${contactLabel})`
+          : m.senderType === 'HUMAN'
+            ? 'Atendente Humano'
+            : 'IA';
+      const ts = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: tz,
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(m.createdAt);
+      return `[${ts}] ${who}: ${m.body.slice(0, 300)}`;
+    })
+    .join('\n');
+
+  const existingBlock =
+    existingSuggestions.length > 0
+      ? `\nEventos já registrados/sugeridos nesta conversa:\n${existingSuggestions
+          .map(
+            (s) =>
+              `- [${s.status}] "${s.title}" em ${s.startAt.toISOString()} até ${s.endAt.toISOString()}`
+          )
+          .join('\n')}`
+      : '';
+
+  const systemPrompt = [
+    'Você é um assistente de agenda inteligente integrado ao WhatsApp.',
+    'Analise o histórico da conversa abaixo e identifique se há uma REUNIÃO, ATENDIMENTO, VISITA, LIGAÇÃO, DEMONSTRAÇÃO ou COMPROMISSO com DATA e HORÁRIO concretos mencionados ou combinados (mesmo que falte apenas confirmação final).',
+    '',
+    `REFERÊNCIA TEMPORAL ATUAL:`,
+    `- Agora: ${fullNowFmt.format(now)} (data ISO local: ${isoDateNow}, fuso: ${tz}, offset Brasil: -03:00).`,
+    `- Duração padrão quando o horário de término não for especificado: ${calCfg.defaultDurationMin || 60} minutos.`,
+    '',
+    'REGRAS OBRIGATÓRIAS:',
+    '- Só retorne "hasAppointment": true quando existir uma DATA e um HORÁRIO específicos (ex.: "amanhã às 14h", "segunda 10:30", "dia 18 às 15h", "hoje às 17h").',
+    '- Se o cliente apenas perguntou se tem vaga sem informar/combinar dia e hora, retorne "hasAppointment": false.',
+    '- Calcule "startIso" e "endIso" em formato ISO-8601 completo COM fuso horário (ex.: "2026-12-14T14:00:00-03:00").',
+    '- Se o horário já estiver idêntico a um evento APPROVED listado abaixo (sem pedido de reagendamento), retorne "hasAppointment": false.',
+    '- No "title", inclua o assunto claro e o nome/contato (ex.: "Reunião de Suporte — João Silva").',
+    '- No "description", inclua um resumo objetivo do contexto da conversa + telefone do contato para servir de lembrete útil.',
+    '- Em "confidenceNote", cite em 1 frase curta o trecho que motivou o agendamento.',
+    '- Responda ESTRITAMENTE em JSON válido (sem markdown ```json, sem texto fora do JSON):',
+    '{',
+    '  "hasAppointment": true | false,',
+    '  "title": "...",',
+    '  "startIso": "YYYY-MM-DDTHH:mm:ss-03:00",',
+    '  "endIso": "YYYY-MM-DDTHH:mm:ss-03:00",',
+    '  "description": "...",',
+    '  "location": "...",',
+    '  "confidenceNote": "..."',
+    '}',
+  ].join('\n');
+
+  const userPrompt = [
+    `Contato: ${contactLabel} (+${conv.contact.phone})`,
+    existingBlock,
+    '\nConversa recente:',
+    transcript,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const raw = await invokeProvider(
+    userId,
+    systemPrompt,
+    [{ role: 'user', content: userPrompt }],
+    'summary',
+    0.15
+  );
+
+  const cleaned = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+
+  const jsonStart = cleaned.indexOf('{');
+  const jsonEnd = cleaned.lastIndexOf('}');
+  const jsonSlice =
+    jsonStart !== -1 && jsonEnd !== -1
+      ? cleaned.slice(jsonStart, jsonEnd + 1)
+      : cleaned;
+
+  let parsed: {
+    hasAppointment?: boolean;
+    title?: string;
+    startIso?: string;
+    endIso?: string;
+    description?: string;
+    location?: string;
+    confidenceNote?: string;
+  };
+
+  try {
+    parsed = JSON.parse(jsonSlice);
+  } catch {
+    return {
+      detected: false,
+      reason: 'Não foi possível extrair data/horário estruturado da conversa.',
+    };
+  }
+
+  if (!parsed.hasAppointment || !parsed.startIso) {
+    return {
+      detected: false,
+      reason: 'Nenhum compromisso com data e horário definidos foi detectado nesta conversa.',
+    };
+  }
+
+  const startAt = new Date(parsed.startIso);
+  if (Number.isNaN(startAt.getTime())) {
+    return { detected: false, reason: 'Data/horário retornado pela IA inválido.' };
+  }
+
+  const defaultDurMs = (calCfg.defaultDurationMin || 60) * 60 * 1000;
+  let endAt = parsed.endIso ? new Date(parsed.endIso) : new Date(startAt.getTime() + defaultDurMs);
+  if (Number.isNaN(endAt.getTime()) || endAt.getTime() <= startAt.getTime()) {
+    endAt = new Date(startAt.getTime() + defaultDurMs);
+  }
+
+  const title =
+    String(parsed.title || '').trim().slice(0, 140) ||
+    `Compromisso — ${contactLabel}`;
+  const description = [
+    String(parsed.description || '').trim(),
+    `Contato WhatsApp: ${contactLabel} (+${conv.contact.phone})`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(0, 1500);
+  const location = String(parsed.location || '').trim().slice(0, 200);
+  const confidenceNote =
+    String(parsed.confidenceNote || '').trim().slice(0, 240) ||
+    'Detectado automaticamente pela IA na conversa.';
+
+  // Evita duplicar evento já aprovado no mesmo horário (±10 min)
+  const duplicateApproved = existingSuggestions.find(
+    (s) =>
+      s.status === 'APPROVED' &&
+      Math.abs(s.startAt.getTime() - startAt.getTime()) < 10 * 60 * 1000
+  );
+  if (duplicateApproved && !manualTrigger) {
+    return {
+      detected: false,
+      reason: 'Compromisso já aprovado anteriormente neste horário.',
+    };
+  }
+
+  // Se já existe um rascunho PENDING para esta conversa, atualiza em vez de duplicar
+  const existingPending = existingSuggestions.find(
+    (s) => s.status === 'PENDING'
+  );
+
+  let suggestion;
+  let updatedExisting = false;
+  if (existingPending) {
+    suggestion = await prisma.calendarEventSuggestion.update({
+      where: { id: existingPending.id },
+      data: {
+        contactName: conv.contact.name,
+        contactPhone: conv.contact.phone,
+        title,
+        description,
+        location,
+        startAt,
+        endAt,
+        timezone: tz,
+        reminderMinutes: calCfg.reminderMinutesJson || '[30, 10]',
+        confidenceNote,
+      },
+    });
+    updatedExisting = true;
+  } else {
+    suggestion = await prisma.calendarEventSuggestion.create({
+      data: {
+        userId,
+        conversationId,
+        contactName: conv.contact.name,
+        contactPhone: conv.contact.phone,
+        title,
+        description,
+        location,
+        startAt,
+        endAt,
+        timezone: tz,
+        reminderMinutes: calCfg.reminderMinutesJson || '[30, 10]',
+        status: 'PENDING',
+        confidenceNote,
+      },
+    });
+  }
+
+  const conflictCheck = await checkGoogleCalendarConflicts(
+    userId,
+    startAt,
+    endAt
+  );
+
+  emitUserEvent(userId, 'calendar:updated', { suggestionId: suggestion.id });
+  emitUserEvent(userId, 'dashboard:refresh', {});
+
+  await logActivity(
+    userId,
+    'AI',
+    `Sugestão de evento na Agenda Google ${updatedExisting ? 'atualizada' : 'criada'}: "${title}" (aguardando sua aprovação).`,
+    'INFO'
+  );
+
+  return {
+    detected: true,
+    updatedExisting,
+    suggestion,
+    conflictCheck,
   };
 }

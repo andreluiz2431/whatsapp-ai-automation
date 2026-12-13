@@ -2,6 +2,7 @@ import {
   BellRing,
   BookOpen,
   Bot,
+  Calendar,
   GraduationCap,
   LayoutDashboard,
   LogOut,
@@ -25,6 +26,7 @@ export type NavTab =
   | 'rules'
   | 'training'
   | 'campaigns'
+  | 'calendar'
   | 'settings'
   | 'guide'
   | 'admin';
@@ -37,6 +39,7 @@ interface Props {
   aiUsage: AiUsageSummary | null;
   unreadTotal: number;
   attentionTotal?: number;
+  calendarPendingCount?: number;
   onToggleGlobalPause: () => void;
   onToggleNewConversationMode: () => void;
   onLogout: () => void;
@@ -52,7 +55,7 @@ const NAV_ITEMS: Array<{
   id: NavTab;
   label: string;
   icon: typeof LayoutDashboard;
-  permissionKey?: 'conversations' | 'rules' | 'training' | 'campaigns';
+  permissionKey?: 'conversations' | 'rules' | 'training' | 'campaigns' | 'calendar';
   adminOnly?: boolean;
 }> = [
   { id: 'dashboard', label: 'Painel de Controle', icon: LayoutDashboard },
@@ -80,6 +83,12 @@ const NAV_ITEMS: Array<{
     icon: Megaphone,
     permissionKey: 'campaigns',
   },
+  {
+    id: 'calendar',
+    label: 'Agenda Google',
+    icon: Calendar,
+    permissionKey: 'calendar',
+  },
   { id: 'settings', label: 'Configurações IA', icon: Settings },
   { id: 'guide', label: 'Manual & Sobre', icon: BookOpen },
   { id: 'admin', label: 'Administração', icon: Shield, adminOnly: true },
@@ -93,6 +102,7 @@ export function Sidebar({
   aiUsage,
   unreadTotal,
   attentionTotal = 0,
+  calendarPendingCount = 0,
   onToggleGlobalPause,
   onToggleNewConversationMode,
   onLogout,
@@ -351,6 +361,14 @@ export function Sidebar({
                 >
                   <BellRing className="h-3 w-3 animate-pulse" />
                   {attentionTotal}
+                </span>
+              )}
+              {item.id === 'calendar' && calendarPendingCount > 0 && (
+                <span
+                  title={`${calendarPendingCount} sugestão(ões) de evento aguardando aprovação`}
+                  className="ml-2 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-extrabold text-slate-950"
+                >
+                  {calendarPendingCount}
                 </span>
               )}
               {item.id === 'conversations' && (unreadTotal > 0 || attentionTotal > 0) && (

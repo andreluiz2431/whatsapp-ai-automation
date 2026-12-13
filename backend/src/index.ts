@@ -8,6 +8,7 @@ import { config } from './config';
 import { ensureServerRecovery, prisma } from './db';
 import { adminRouter } from './routes/admin';
 import { authRouter } from './routes/auth';
+import { calendarRouter, handleCalendarOAuthCallback } from './routes/calendar';
 import { campaignsRouter } from './routes/campaigns';
 import { conversationsRouter } from './routes/conversations';
 import { dashboardRouter } from './routes/dashboard';
@@ -125,6 +126,9 @@ async function bootstrap(): Promise<void> {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });
   app.use('/api/auth', authRouter);
+  app.get('/api/calendar/oauth/callback', (req, res) => {
+    void handleCalendarOAuthCallback(req, res);
+  });
 
   // Todas as demais rotas exigem usuário autenticado e isolam dados por userId
   app.use('/api/admin', requireAuth, requireAdmin, adminRouter);
@@ -133,6 +137,7 @@ async function bootstrap(): Promise<void> {
   app.use('/api/conversations', requireAuth, requireModule('conversations'), conversationsRouter);
   app.use('/api/rules', requireAuth, requireModule('rules'), rulesRouter);
   app.use('/api/campaigns', requireAuth, requireModule('campaigns'), campaignsRouter);
+  app.use('/api/calendar', requireAuth, requireModule('calendar'), calendarRouter);
   app.use('/api/settings', requireAuth, settingsRouter);
   app.use('/api/training', requireAuth, requireModule('training'), trainingRouter);
 
@@ -168,6 +173,9 @@ async function bootstrap(): Promise<void> {
 
   process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
   process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Server] Promessa não tratada interceptada (mantendo servidor online):', reason);
+  });
 }
 
 bootstrap().catch((err) => {

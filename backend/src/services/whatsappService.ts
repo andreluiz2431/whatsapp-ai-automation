@@ -21,6 +21,7 @@ import { WhatsAppConnectionStatus, WhatsAppStatePayload } from '../types';
 import { emitUserEvent, logActivity } from './activityLog';
 import {
   analyzeImageWithAi,
+  detectCalendarSuggestionFromConversation,
   generateConversationReply,
   generateConversationSummary,
   transcribeAudioWithAi,
@@ -1437,6 +1438,11 @@ class UserWhatsAppSession {
           `Chat com ${contactLabel} está em modo Manual — aguardando resposta humana.`,
           'INFO'
         );
+        void detectCalendarSuggestionFromConversation(
+          this.userId,
+          conversation.id,
+          false
+        ).catch(() => {});
         return;
       }
 
@@ -1708,6 +1714,12 @@ class UserWhatsAppSession {
         );
       }
 
+      void detectCalendarSuggestionFromConversation(
+        this.userId,
+        conversationId,
+        false
+      ).catch(() => {});
+
       return {
         message: savedOut,
         ruleName: reply.ruleName,
@@ -1885,6 +1897,12 @@ class UserWhatsAppSession {
           () => {}
         );
       }
+
+      void detectCalendarSuggestionFromConversation(
+        this.userId,
+        conversationId,
+        false
+      ).catch(() => {});
     } catch (err) {
       const errMsg =
         err instanceof Error ? err.message : 'Erro desconhecido';

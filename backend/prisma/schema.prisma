@@ -20,20 +20,22 @@ model User {
   plan             String         @default("FREE") // FREE | TRIAL | PRO | ENTERPRISE
   licenseStatus    String         @default("ACTIVE") // ACTIVE | TRIAL | EXPIRED | SUSPENDED
   licenseExpiresAt DateTime?
-  permissionsJson  String         @default("{\"conversations\":true,\"rules\":true,\"training\":true,\"campaigns\":true,\"vision\":true,\"audio\":true}")
-  adminNotes       String?
-  lastLoginAt      DateTime?
-  settings         UserSettings?
-  contacts         Contact[]
-  tags             Tag[]
-  conversations    Conversation[]
-  aiRules           AiRule[]
-  trainingExamples  AiTrainingExample[]
-  aiUsageLogs       AiUsageLog[]
-  campaigns         Campaign[]
-  activityLogs      ActivityLog[]
-  createdAt        DateTime       @default(now())
-  updatedAt        DateTime       @updatedAt
+  permissionsJson      String                    @default("{\"conversations\":true,\"rules\":true,\"training\":true,\"campaigns\":true,\"vision\":true,\"audio\":true,\"calendar\":true}")
+  adminNotes           String?
+  lastLoginAt          DateTime?
+  settings             UserSettings?
+  contacts             Contact[]
+  tags                 Tag[]
+  conversations        Conversation[]
+  aiRules              AiRule[]
+  trainingExamples     AiTrainingExample[]
+  aiUsageLogs          AiUsageLog[]
+  campaigns            Campaign[]
+  activityLogs         ActivityLog[]
+  googleCalendarConfig GoogleCalendarConfig?
+  calendarSuggestions  CalendarEventSuggestion[]
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
 }
 
 model SystemConfig {
@@ -41,7 +43,7 @@ model SystemConfig {
   requireAdminApproval   Boolean  @default(false)
   defaultNewUserPlan     String   @default("FREE")
   defaultTrialDays       Int      @default(0)
-  defaultPermissionsJson String   @default("{\"conversations\":true,\"rules\":true,\"training\":true,\"campaigns\":true,\"vision\":true,\"audio\":true}")
+  defaultPermissionsJson String   @default("{\"conversations\":true,\"rules\":true,\"training\":true,\"campaigns\":true,\"vision\":true,\"audio\":true,\"calendar\":true}")
   updatedAt              DateTime @updatedAt
 }
 
@@ -158,8 +160,9 @@ model Conversation {
   humanAttentionAt     DateTime?
   aiSummary            String?
   aiSummaryUpdatedAt   DateTime?
-  messages           Message[]
-  createdAt          DateTime  @default(now())
+  messages             Message[]
+  calendarSuggestions  CalendarEventSuggestion[]
+  createdAt            DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
   @@index([userId, lastMessageAt])
@@ -301,4 +304,53 @@ model AiUsageLog {
   createdAt    DateTime @default(now())
 
   @@index([userId, createdAt])
+}
+
+model GoogleCalendarConfig {
+  id                     String    @id @default(cuid())
+  userId                 String    @unique
+  user                   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  enabled                Boolean   @default(false)
+  autoDetectFromChats    Boolean   @default(true)
+  injectAvailabilityToAi Boolean   @default(true)
+  googleClientId         String    @default("")
+  googleClientSecret     String    @default("")
+  googleEmail            String?
+  accessToken            String?
+  refreshToken           String?
+  tokenExpiresAt         DateTime?
+  calendarId             String    @default("primary")
+  calendarName           String    @default("Agenda Principal")
+  timezone               String    @default("America/Sao_Paulo")
+  defaultDurationMin     Int       @default(60)
+  reminderMinutesJson    String    @default("[30, 10]")
+  emailReminderMinutes   Int       @default(0)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+}
+
+model CalendarEventSuggestion {
+  id              String        @id @default(cuid())
+  userId          String
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversationId  String?
+  conversation    Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  contactName     String?
+  contactPhone    String?
+  title           String
+  description     String        @default("")
+  location        String        @default("")
+  startAt         DateTime
+  endAt           DateTime
+  timezone        String        @default("America/Sao_Paulo")
+  reminderMinutes String        @default("[30, 10]")
+  status          String        @default("PENDING") // PENDING | APPROVED | REJECTED
+  confidenceNote  String?
+  googleEventId   String?
+  googleEventLink String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([userId, status, startAt])
+  @@index([conversationId])
 }

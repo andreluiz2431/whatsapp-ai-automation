@@ -5,6 +5,7 @@ import { api } from './lib/api';
 import { socket } from './lib/socket';
 import { AdminPage } from './pages/AdminPage';
 import { AuthPage } from './pages/AuthPage';
+import { CalendarPage } from './pages/CalendarPage';
 import { CampaignsPage } from './pages/CampaignsPage';
 import { ConversationsPage } from './pages/ConversationsPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -58,9 +59,59 @@ export default function App() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [unreadTotal, setUnreadTotal] = useState(0);
   const [attentionTotal, setAttentionTotal] = useState(0);
+  const [calendarPendingCount, setCalendarPendingCount] = useState(0);
+  const [calendarOAuthNotice, setCalendarOAuthNotice] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [focusConversationId, setFocusConversationId] = useState<string | null>(
     null
   );
+
+  const canUseCalendar = Boolean(
+    user &&
+      (user.isOwner ||
+        user.role === 'ADMIN' ||
+        user.permissions?.calendar !== false)
+  );
+
+  const refreshCalendarPending = useCallback(async () => {
+    if (!user || !canUseCalendar) {
+      setCalendarPendingCount(0);
+      return;
+    }
+    try {
+      const res = await api.get<{ pendingCount: number }>(
+        '/calendar/pending-count'
+      );
+      setCalendarPendingCount(res.pendingCount || 0);
+    } catch {
+      // ignora erro temporário
+    }
+  }, [user, canUseCalendar]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    const connected = params.get('calendar_connected');
+    const calErr = params.get('calendar_error');
+    if (tabParam === 'calendar' || connected || calErr) {
+      setActiveTab('calendar');
+      if (connected === '1') {
+        setCalendarOAuthNotice({
+          ok: true,
+          message:
+            'Google Agenda conectado com sucesso! A IA já pode consultar seus horários livres e enviar eventos aprovados.',
+        });
+      } else if (calErr) {
+        setCalendarOAuthNotice({
+          ok: false,
+          message: calErr,
+        });
+      }
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
 
   const refreshUnread = useCallback(async () => {
     if (
@@ -129,6 +180,7 @@ export default function App() {
       .then(setAiUsage)
       .catch(() => {});
     void refreshUnread();
+    void refreshCalendarPending();
 
     const onStatus = (state: WhatsAppState) => setWaState(state);
     const onQr = ({ qrDataUrl }: { qrDataUrl: string | null }) =>
@@ -136,12 +188,14 @@ export default function App() {
     const onRuntime = (rt: CampaignRuntimeState) => setCampaignRuntime(rt);
     const onAiUsage = (usage: AiUsageSummary) => setAiUsage(usage);
     const onConvUpdated = () => void refreshUnread();
+    const onCalendarUpdated = () => void refreshCalendarPending();
 
     socket.on('whatsapp:status', onStatus);
     socket.on('whatsapp:qr', onQr);
     socket.on('campaign:runtime', onRuntime);
     socket.on('ai:usage', onAiUsage);
     socket.on('conversation:updated', onConvUpdated);
+    socket.on('calendar:updated', onCalendarUpdated);
 
     return () => {
       socket.off('whatsapp:status', onStatus);
@@ -149,9 +203,10 @@ export default function App() {
       socket.off('campaign:runtime', onRuntime);
       socket.off('ai:usage', onAiUsage);
       socket.off('conversation:updated', onConvUpdated);
+      socket.off('calendar:updated', onCalendarUpdated);
       socket.disconnect();
     };
-  }, [user, refreshUnread]);
+  }, [user, refreshUnread, refreshCalendarPending]);
 
   const handleToggleGlobalPause = async () => {
     try {
@@ -243,6 +298,7 @@ export default function App() {
         aiUsage={aiUsage}
         unreadTotal={unreadTotal}
         attentionTotal={attentionTotal}
+        calendarPendingCount={calendarPendingCount}
         onToggleGlobalPause={handleToggleGlobalPause}
         onToggleNewConversationMode={handleToggleNewConversationMode}
         onLogout={handleLogout}
@@ -275,6 +331,8 @@ export default function App() {
             onUnreadChange={refreshUnread}
             initialConversationId={focusConversationId}
             onConsumedInitialConversation={() => setFocusConversationId(null)}
+            canUseCalendar={canUseCalendar}
+            onOpenCalendar={() => setActiveTab('calendar')}
           />
         )}
         {activeTab === 'rules' && <RulesPage />}
@@ -283,6 +341,17 @@ export default function App() {
           <CampaignsPage
             waState={waState}
             campaignRuntime={campaignRuntime}
+          />
+        )}
+        {activeTab === 'calendar' && canUseCalendar && (
+          <CalendarPage
+            onOpenConversation={(convId) => {
+              setFocusConversationId(convId);
+              setActiveTab('conversations');
+            }}
+            onPendingCountChange={setCalendarPendingCount}
+            oauthNotice={calendarOAuthNotice}
+            onClearOAuthNotice={() => setCalendarOAuthNotice(null)}
           />
         )}
         {activeTab === 'settings' && <SettingsPage user={user} />}

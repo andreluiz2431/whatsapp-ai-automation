@@ -12,8 +12,9 @@ export const config = {
     '..',
     process.env.WHATSAPP_SESSION_DIR || './auth_session'
   ),
-  // Autenticação
+  // Autenticação & Google OAuth
   googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+  googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
   sessionSecret: (process.env.SESSION_SECRET || '').trim(),
   ownerEmail: (process.env.OWNER_EMAIL || '').trim().toLowerCase(),
   // Provedor de IA (padrões para novos usuários / owner)

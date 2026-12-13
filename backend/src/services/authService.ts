@@ -15,6 +15,7 @@ export interface UserModulePermissions {
   campaigns: boolean;
   vision: boolean;
   audio: boolean;
+  calendar: boolean;
 }
 
 export type ModulePermissionKey = keyof UserModulePermissions;
@@ -26,6 +27,7 @@ export const DEFAULT_PERMISSIONS: UserModulePermissions = {
   campaigns: true,
   vision: true,
   audio: true,
+  calendar: true,
 };
 
 export interface AuthUser {
@@ -54,6 +56,7 @@ export function parsePermissions(raw?: string | null): UserModulePermissions {
       campaigns: parsed.campaigns !== undefined ? Boolean(parsed.campaigns) : true,
       vision: parsed.vision !== undefined ? Boolean(parsed.vision) : true,
       audio: parsed.audio !== undefined ? Boolean(parsed.audio) : true,
+      calendar: parsed.calendar !== undefined ? Boolean(parsed.calendar) : true,
     };
   } catch {
     return { ...DEFAULT_PERMISSIONS };
@@ -71,6 +74,7 @@ export function serializePermissions(
     campaigns: partial?.campaigns !== undefined ? Boolean(partial.campaigns) : true,
     vision: partial?.vision !== undefined ? Boolean(partial.vision) : true,
     audio: partial?.audio !== undefined ? Boolean(partial.audio) : true,
+    calendar: partial?.calendar !== undefined ? Boolean(partial.calendar) : true,
   };
   return JSON.stringify(normalized);
 }
@@ -170,7 +174,7 @@ declare global {
 
 let cachedSecret: string | null = null;
 
-function getSessionSecret(): string {
+export function getSessionSecret(): string {
   if (cachedSecret) return cachedSecret;
   if (config.sessionSecret) {
     cachedSecret = config.sessionSecret;
@@ -391,6 +395,7 @@ const MODULE_LABELS: Record<ModulePermissionKey, string> = {
   campaigns: 'Campanhas & Disparos',
   vision: 'Leitura de Imagens (Visão IA)',
   audio: 'Transcrição de Áudios (Áudio IA)',
+  calendar: 'Agenda Google (Assistente IA)',
 };
 
 export function requireModule(moduleKey: ModulePermissionKey) {
