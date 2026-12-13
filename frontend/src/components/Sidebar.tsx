@@ -240,28 +240,7 @@ export function Sidebar({
           </button>
         </div>
 
-        <div className="flex items-center gap-2 lg:hidden">
-          <button
-            type="button"
-            onClick={() => onChangeTheme(theme === 'dark' ? 'light' : 'dark')}
-            title={
-              theme === 'dark'
-                ? 'Alternar para Tema Claro'
-                : 'Alternar para Tema Escuro'
-            }
-            aria-label={
-              theme === 'dark'
-                ? 'Alternar para Tema Claro'
-                : 'Alternar para Tema Escuro'
-            }
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-700 bg-slate-950 text-amber-400 transition hover:border-emerald-500/50"
-          >
-            {theme === 'dark' ? (
-              <Sun className="h-4 w-4" />
-            ) : (
-              <Moon className="h-4 w-4 text-indigo-400" />
-            )}
-          </button>
+        <div className="flex shrink-0 items-center gap-2 lg:hidden">
           {!isAgent && aiUsage && (
             <button
               type="button"
@@ -420,6 +399,38 @@ export function Sidebar({
                     </button>
                   </>
                 )}
+
+                {/* Alternância de Tema (Lua / Sol) dentro do menu da conta */}
+                <div
+                  role="group"
+                  aria-label="Tema da aplicação"
+                  className="grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onChangeTheme('dark')}
+                    className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                      theme === 'dark'
+                        ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Moon className="h-3.5 w-3.5" />
+                    Escuro
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeTheme('light')}
+                    className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                      theme === 'light'
+                        ? 'bg-amber-400 text-slate-950 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Sun className="h-3.5 w-3.5" />
+                    Claro
+                  </button>
+                </div>
 
                 <button
                   type="button"
