@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Tag as TagIcon,
@@ -151,6 +152,10 @@ export function ConversationsPage({
   const [detectingCalendar, setDetectingCalendar] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [showTagsPanel, setShowTagsPanel] = useState(false);
+  const [openHeaderMenu, setOpenHeaderMenu] = useState<'ai' | 'organize' | null>(
+    null
+  );
+  const headerMenuRef = useRef<HTMLDivElement>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [newPhone, setNewPhone] = useState('');
   const [newName, setNewName] = useState('');
@@ -319,6 +324,7 @@ export function ConversationsPage({
   useEffect(() => {
     setEditingContactName(false);
     setContactNameDraft('');
+    setOpenHeaderMenu(null);
     if (!selectedId) {
       setMessages([]);
       return;
@@ -334,6 +340,27 @@ export function ConversationsPage({
       })
       .catch(() => {});
   }, [selectedId]);
+
+  useEffect(() => {
+    if (!openHeaderMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        headerMenuRef.current &&
+        !headerMenuRef.current.contains(e.target as Node)
+      ) {
+        setOpenHeaderMenu(null);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenHeaderMenu(null);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [openHeaderMenu]);
 
   useEffect(() => {
     const el = messagesContainerRef.current;
@@ -1398,6 +1425,23 @@ export function ConversationsPage({
                       <span className="shrink-0">
                         +{selectedConv.contact.phone}
                       </span>
+                      {selectedConv.assignedToName && (
+                        <span className="inline-flex max-w-full items-center gap-1 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                          <Users className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate">{selectedConv.assignedToName}</span>
+                        </span>
+                      )}
+                      {selectedConv.pipelineCard && (
+                        <span className="inline-flex max-w-full items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-200">
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: selectedConv.pipelineCard.stageColor }}
+                          />
+                          <span className="truncate">
+                            {selectedConv.pipelineCard.stageName}
+                          </span>
+                        </span>
+                      )}
                       {selectedConv.resolvedRule && (
                         <span className="max-w-full truncate rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-emerald-300 sm:text-[11px]">
                           Regra ({selectedConv.resolvedRule.levelLabel}):{' '}
@@ -1456,108 +1500,301 @@ export function ConversationsPage({
                   </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:gap-2 sm:overflow-visible sm:pb-0">
-                {(multiAgentActive || workspaceAgents.length > 1) && (
-                  <select
-                    disabled={assigningConv}
-                    value={
-                      workspaceAgents.find(
-                        (a) =>
-                          (selectedConv.assignedToUserId &&
-                            a.userId === selectedConv.assignedToUserId) ||
-                          (selectedConv.assignedToName &&
-                            a.name === selectedConv.assignedToName)
-                      )?.email || ''
-                    }
-                    onChange={(e) => void handleAssignConversation(e.target.value)}
-                    title="Responsável pelo atendimento (equipe compartilhada)"
-                    className="shrink-0 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1.5 text-[11px] font-medium text-indigo-200 outline-none focus:border-indigo-400 sm:text-xs"
-                  >
-                    <option value="" className="bg-slate-900 text-slate-300">
-                      Fila Geral (Sem resp.)
-                    </option>
-                    {workspaceAgents.map((a) => (
-                      <option
-                        key={a.email}
-                        value={a.email}
-                        className="bg-slate-900 text-white"
-                      >
-                        Resp.: {a.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                {canUsePipeline && onOpenPipeline && (
-                  <button
-                    type="button"
-                    disabled={creatingPipelineCard}
-                    onClick={() => void handleOpenOrSendToPipeline()}
-                    title={
-                      selectedConv.pipelineCard
-                        ? `Abrir no Pipeline (estágio: ${selectedConv.pipelineCard.stageName})`
-                        : 'Adicionar esta conversa ao Pipeline Kanban'
-                    }
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
-                  >
-                    <Kanban className="h-3.5 w-3.5" />
-                    <span>
-                      {creatingPipelineCard
-                        ? 'Adicionando...'
-                        : selectedConv.pipelineCard
-                          ? selectedConv.pipelineCard.stageName
-                          : '+ Pipeline'}
-                    </span>
-                  </button>
-                )}
-
+              {/* Barra de ações organizada em dropdowns intuitivos + Switch IA/Manual */}
+              <div
+                ref={headerMenuRef}
+                className="relative flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2"
+              >
+                {/* Dropdown 1: Ações IA (Responder IA, Resumo IA, Agendar Google) */}
                 {!isAgent && (
-                  <>
+                  <div className="sm:relative">
                     <button
-                      onClick={() => setShowTagsPanel((v) => !v)}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 sm:px-3 sm:text-xs"
+                      type="button"
+                      onClick={() =>
+                        setOpenHeaderMenu((prev) => (prev === 'ai' ? null : 'ai'))
+                      }
+                      aria-expanded={openHeaderMenu === 'ai'}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition sm:px-3 sm:text-xs ${
+                        openHeaderMenu === 'ai' ||
+                        aiReplying ||
+                        summarizing ||
+                        detectingCalendar
+                          ? 'border-violet-500/50 bg-violet-500/20 text-violet-200'
+                          : 'border-violet-500/30 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20'
+                      }`}
                     >
-                      <TagIcon className="h-3.5 w-3.5" />
-                      <span>Tags / Fluxo</span>
+                      {aiReplying || summarizing || detectingCalendar ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {aiReplying
+                          ? 'Respondendo...'
+                          : summarizing
+                            ? 'Resumindo...'
+                            : detectingCalendar
+                              ? 'Detectando...'
+                              : 'Ações IA'}
+                      </span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${
+                          openHeaderMenu === 'ai' ? 'rotate-180' : ''
+                        }`}
+                      />
                     </button>
 
-                    <button
-                      onClick={handleAiReplyNow}
-                      disabled={aiReplying || waState.status === 'DISCONNECTED'}
-                      title="Gera e envia imediatamente uma resposta da IA para a última mensagem deste chat"
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 text-[11px] font-medium text-violet-300 hover:bg-violet-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
-                    >
-                      <Bot className="h-3.5 w-3.5" />
-                      {aiReplying ? 'Respondendo...' : 'Responder IA'}
-                    </button>
+                    {openHeaderMenu === 'ai' && (
+                      <div className="absolute left-0 right-0 top-full z-40 mt-1.5 space-y-1 rounded-2xl border border-slate-700 bg-slate-900 p-2 shadow-2xl sm:left-auto sm:right-0 sm:w-72">
+                        <p className="px-2.5 pt-1 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          Assistente de IA nesta conversa
+                        </p>
 
-                    {canUseCalendar && (
-                      <button
-                        onClick={() => void handleDetectCalendarEvent()}
-                        disabled={detectingCalendar}
-                        title="Analisa esta conversa com IA e cria uma sugestão de evento na Agenda Google para você aprovar"
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
-                      >
-                        <CalendarPlus className="h-3.5 w-3.5" />
-                        {detectingCalendar ? 'Detectando...' : 'Agendar'}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenHeaderMenu(null);
+                            void handleAiReplyNow();
+                          }}
+                          disabled={aiReplying || waState.status === 'DISCONNECTED'}
+                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-300">
+                            <Bot className="h-3.5 w-3.5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-white">
+                              {aiReplying ? 'Respondendo...' : 'Responder com IA agora'}
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              Gera e envia resposta imediata para a última mensagem
+                            </p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenHeaderMenu(null);
+                            void handleSummarize();
+                          }}
+                          disabled={summarizing}
+                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-300">
+                            <Sparkles className="h-3.5 w-3.5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-white">
+                              {summarizing ? 'Resumindo...' : 'Resumo IA da conversa'}
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              Sintetiza contexto, pedidos e próximos passos
+                            </p>
+                          </div>
+                        </button>
+
+                        {canUseCalendar && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenHeaderMenu(null);
+                              void handleDetectCalendarEvent();
+                            }}
+                            disabled={detectingCalendar}
+                            className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-300">
+                              <CalendarPlus className="h-3.5 w-3.5" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold text-white">
+                                {detectingCalendar
+                                  ? 'Analisando agenda...'
+                                  : 'Detectar compromisso (Agenda)'}
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                Cria sugestão de evento no Google Agenda para aprovar
+                              </p>
+                            </div>
+                          </button>
+                        )}
+                      </div>
                     )}
-
-                    <button
-                      onClick={handleSummarize}
-                      disabled={summarizing}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 sm:px-3 sm:text-xs"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {summarizing ? 'Resumindo...' : 'Resumo IA'}
-                    </button>
-                  </>
+                  </div>
                 )}
 
-                {/* Switch Automático vs Manual */}
+                {/* Dropdown 2: Organizar / CRM (Pipeline, Responsável, Tags & Fluxo, Editar Nome) */}
+                {(!isAgent ||
+                  (canUsePipeline && onOpenPipeline) ||
+                  multiAgentActive ||
+                  workspaceAgents.length > 1) && (
+                  <div className="sm:relative">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenHeaderMenu((prev) =>
+                          prev === 'organize' ? null : 'organize'
+                        )
+                      }
+                      aria-expanded={openHeaderMenu === 'organize'}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition sm:px-3 sm:text-xs ${
+                        openHeaderMenu === 'organize' || showTagsPanel
+                          ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
+                          : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                      }`}
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Organizar</span>
+                      {((selectedConv.contact.tags?.length || 0) > 0 ||
+                        Boolean(selectedConv.pipelineCard) ||
+                        Boolean(selectedConv.assignedToName)) && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      )}
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${
+                          openHeaderMenu === 'organize' ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {openHeaderMenu === 'organize' && (
+                      <div className="absolute left-0 right-0 top-full z-40 mt-1.5 space-y-2.5 rounded-2xl border border-slate-700 bg-slate-900 p-3 shadow-2xl sm:left-auto sm:right-0 sm:w-72">
+                        {(multiAgentActive || workspaceAgents.length > 1) && (
+                          <div className="space-y-1">
+                            <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              <Users className="h-3 w-3 text-indigo-400" />
+                              Responsável pelo atendimento
+                            </label>
+                            <select
+                              disabled={assigningConv}
+                              value={
+                                workspaceAgents.find(
+                                  (a) =>
+                                    (selectedConv.assignedToUserId &&
+                                      a.userId === selectedConv.assignedToUserId) ||
+                                    (selectedConv.assignedToName &&
+                                      a.name === selectedConv.assignedToName)
+                                )?.email || ''
+                              }
+                              onChange={(e) => {
+                                void handleAssignConversation(e.target.value);
+                                setOpenHeaderMenu(null);
+                              }}
+                              className="w-full rounded-xl border border-indigo-500/35 bg-slate-950 px-2.5 py-2 text-xs font-medium text-indigo-200 outline-none focus:border-indigo-400"
+                            >
+                              <option value="" className="bg-slate-900 text-slate-300">
+                                Fila Geral (Sem responsável)
+                              </option>
+                              {workspaceAgents.map((a) => (
+                                <option
+                                  key={a.email}
+                                  value={a.email}
+                                  className="bg-slate-900 text-white"
+                                >
+                                  Resp.: {a.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                        <div className="space-y-1">
+                          <p className="px-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            Gestão da conversa
+                          </p>
+
+                          {canUsePipeline && onOpenPipeline && (
+                            <button
+                              type="button"
+                              disabled={creatingPipelineCard}
+                              onClick={() => {
+                                setOpenHeaderMenu(null);
+                                void handleOpenOrSendToPipeline();
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-slate-200 transition hover:bg-slate-800/80 disabled:opacity-50"
+                            >
+                              <span className="flex items-center gap-2.5">
+                                <Kanban className="h-4 w-4 text-sky-400" />
+                                <span>
+                                  {creatingPipelineCard
+                                    ? 'Adicionando ao Pipeline...'
+                                    : selectedConv.pipelineCard
+                                      ? 'Abrir card no Pipeline'
+                                      : 'Adicionar ao Pipeline'}
+                                </span>
+                              </span>
+                              {selectedConv.pipelineCard && (
+                                <span className="inline-flex max-w-[110px] items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] text-sky-300">
+                                  <span
+                                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                    style={{
+                                      backgroundColor:
+                                        selectedConv.pipelineCard.stageColor,
+                                    }}
+                                  />
+                                  <span className="truncate">
+                                    {selectedConv.pipelineCard.stageName}
+                                  </span>
+                                </span>
+                              )}
+                            </button>
+                          )}
+
+                          {!isAgent && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowTagsPanel((v) => !v);
+                                  setOpenHeaderMenu(null);
+                                }}
+                                className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-slate-200 transition hover:bg-slate-800/80"
+                              >
+                                <span className="flex items-center gap-2.5">
+                                  <TagIcon className="h-4 w-4 text-emerald-400" />
+                                  <span>
+                                    {showTagsPanel
+                                      ? 'Ocultar Tags & Fluxo IA'
+                                      : 'Tags & Fluxo IA'}
+                                  </span>
+                                </span>
+                                {(selectedConv.contact.tags?.length || 0) > 0 && (
+                                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                                    {selectedConv.contact.tags?.length}
+                                  </span>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenHeaderMenu(null);
+                                  handleStartEditContactName();
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-slate-200 transition hover:bg-slate-800/80"
+                              >
+                                <Pencil className="h-4 w-4 text-slate-400" />
+                                <span>Editar nome do contato</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Switch Automático vs Manual (sempre visível em destaque) */}
                 <button
+                  type="button"
                   onClick={handleToggleMode}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition sm:gap-2 sm:px-3.5 sm:text-xs ${
+                  title={
+                    selectedConv.mode === 'AUTO'
+                      ? 'IA respondendo automaticamente — clique para assumir no Manual'
+                      : 'Atendimento Manual — clique para reativar a IA nesta conversa'
+                  }
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition sm:px-3 sm:text-xs ${
                     selectedConv.mode === 'AUTO'
                       ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                       : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
@@ -1566,18 +1803,14 @@ export function ConversationsPage({
                   {selectedConv.mode === 'AUTO' ? (
                     <>
                       <Bot className="h-3.5 w-3.5" />
-                      <span className="sm:hidden">IA Auto (Assumir)</span>
-                      <span className="hidden sm:inline">
-                        Modo Automático (Assumir Chat)
-                      </span>
+                      <span className="sm:hidden">IA Auto</span>
+                      <span className="hidden sm:inline">IA Auto • Assumir</span>
                     </>
                   ) : (
                     <>
                       <User className="h-3.5 w-3.5" />
-                      <span className="sm:hidden">Manual (Ativar IA)</span>
-                      <span className="hidden sm:inline">
-                        Modo Manual (Ativar IA)
-                      </span>
+                      <span className="sm:hidden">Manual</span>
+                      <span className="hidden sm:inline">Manual • Ativar IA</span>
                     </>
                   )}
                 </button>
