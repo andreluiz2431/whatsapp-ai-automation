@@ -60,12 +60,17 @@ const PATH_ALIASES: Record<string, NavTab> = {
 };
 
 export interface ParsedRoute {
-  kind: 'public' | 'app';
+  kind: 'public' | 'app' | 'legal';
   publicView: 'landing' | 'auth';
   authMode: 'login' | 'register';
+  legalPage: 'privacy' | 'terms' | null;
   tab: NavTab;
   conversationId: string | null;
   canonicalPath: string;
+}
+
+export function getLegalPath(page: 'privacy' | 'terms'): string {
+  return page === 'privacy' ? '/privacidade' : '/termos';
 }
 
 export function getTabPath(
@@ -95,6 +100,41 @@ export function parseAppLocation(
   const segments = cleanPath.split('/').filter(Boolean);
   const first = (segments[0] || '').toLowerCase();
 
+  if (
+    first === 'privacidade' ||
+    first === 'privacy' ||
+    first === 'privacy-policy' ||
+    first === 'politica-de-privacidade'
+  ) {
+    return {
+      kind: 'legal',
+      publicView: 'landing',
+      authMode: 'login',
+      legalPage: 'privacy',
+      tab: 'dashboard',
+      conversationId: null,
+      canonicalPath: '/privacidade',
+    };
+  }
+
+  if (
+    first === 'termos' ||
+    first === 'terms' ||
+    first === 'terms-of-service' ||
+    first === 'termos-de-servico' ||
+    first === 'termos-de-uso'
+  ) {
+    return {
+      kind: 'legal',
+      publicView: 'landing',
+      authMode: 'login',
+      legalPage: 'terms',
+      tab: 'dashboard',
+      conversationId: null,
+      canonicalPath: '/termos',
+    };
+  }
+
   // Compatibilidade com query antiga ?tab=calendar (OAuth Google Agenda)
   const params = new URLSearchParams(search || '');
   const queryTab = (params.get('tab') || '').toLowerCase();
@@ -104,6 +144,7 @@ export function parseAppLocation(
       kind: 'app',
       publicView: 'auth',
       authMode: 'login',
+      legalPage: null,
       tab,
       conversationId: null,
       canonicalPath: getTabPath(tab),
@@ -115,6 +156,7 @@ export function parseAppLocation(
       kind: 'public',
       publicView: 'landing',
       authMode: 'login',
+      legalPage: null,
       tab: 'dashboard',
       conversationId: null,
       canonicalPath: '/',
@@ -126,6 +168,7 @@ export function parseAppLocation(
       kind: 'public',
       publicView: 'auth',
       authMode: 'login',
+      legalPage: null,
       tab: 'dashboard',
       conversationId: null,
       canonicalPath: '/login',
@@ -137,6 +180,7 @@ export function parseAppLocation(
       kind: 'public',
       publicView: 'auth',
       authMode: 'register',
+      legalPage: null,
       tab: 'dashboard',
       conversationId: null,
       canonicalPath: '/cadastro',
@@ -157,6 +201,7 @@ export function parseAppLocation(
       kind: 'app',
       publicView: 'auth',
       authMode: 'login',
+      legalPage: null,
       tab: matchedTab,
       conversationId,
       canonicalPath: getTabPath(matchedTab, conversationId),
@@ -168,6 +213,7 @@ export function parseAppLocation(
     kind: 'public',
     publicView: 'landing',
     authMode: 'login',
+    legalPage: null,
     tab: 'dashboard',
     conversationId: null,
     canonicalPath: '/',

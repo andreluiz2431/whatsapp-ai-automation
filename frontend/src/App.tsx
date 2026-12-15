@@ -4,6 +4,7 @@ import { NavTab, Sidebar } from './components/Sidebar';
 import { api } from './lib/api';
 import {
   canUserAccessTab,
+  getLegalPath,
   getTabPath,
   getTabTitle,
   navigateHistory,
@@ -18,6 +19,7 @@ import { ConversationsPage } from './pages/ConversationsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { GuidePage } from './pages/GuidePage';
 import { LandingPage } from './pages/LandingPage';
+import { LegalPage } from './pages/LegalPage';
 import { PipelinePage } from './pages/PipelinePage';
 import { RulesPage } from './pages/RulesPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -71,6 +73,9 @@ export default function App() {
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>(
     () => initialRouteRef.current.authMode
   );
+  const [legalPage, setLegalPage] = useState<'privacy' | 'terms' | null>(
+    () => initialRouteRef.current.legalPage
+  );
   const [activeTab, setActiveTab] = useState<NavTab>(
     () => initialRouteRef.current.tab
   );
@@ -109,12 +114,31 @@ export default function App() {
   const handleSelectedConversationChange = useCallback(
     (convId: string | null) => {
       setFocusConversationId(convId);
-      if (activeTab === 'conversations') {
+      if (activeTab === 'conversations' && !legalPage) {
         navigateHistory(getTabPath('conversations', convId), false);
       }
     },
-    [activeTab]
+    [activeTab, legalPage]
   );
+
+  const openLegalPage = useCallback((page: 'privacy' | 'terms') => {
+    setLegalPage(page);
+    navigateHistory(getLegalPath(page), false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const closeLegalPage = useCallback(() => {
+    setLegalPage(null);
+    if (user) {
+      const safeTab = canUserAccessTab(user, activeTab) ? activeTab : 'dashboard';
+      const safeConvId = safeTab === 'conversations' ? focusConversationId : null;
+      navigateHistory(getTabPath(safeTab, safeConvId), false);
+    } else {
+      setPublicView('landing');
+      navigateHistory('/', false);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [user, activeTab, focusConversationId]);
 
   const isTeamAgent = Boolean(user?.isTeamAgent);
 
@@ -360,6 +384,13 @@ export default function App() {
 
   // Sincroniza URL canônica e permissões de rota ao autenticar ou trocar de menu
   useEffect(() => {
+    if (legalPage) {
+      const canonical = getLegalPath(legalPage);
+      if (window.location.pathname !== canonical) {
+        navigateHistory(canonical, true);
+      }
+      return;
+    }
     if (!authChecked || !user) return;
     const allowed = canUserAccessTab(user, activeTab);
     const safeTab: NavTab = allowed ? activeTab : 'dashboard';
@@ -372,7 +403,7 @@ export default function App() {
     if (window.location.pathname !== targetPath) {
       navigateHistory(targetPath, true);
     }
-  }, [authChecked, user, activeTab, focusConversationId]);
+  }, [authChecked, user, activeTab, focusConversationId, legalPage]);
 
   // Suporte completo aos botões Voltar / Avançar do navegador (popstate)
   useEffect(() => {
@@ -381,6 +412,11 @@ export default function App() {
         window.location.pathname,
         window.location.search
       );
+      if (parsed.kind === 'legal' && parsed.legalPage) {
+        setLegalPage(parsed.legalPage);
+        return;
+      }
+      setLegalPage(null);
       if (user) {
         const requestedTab = parsed.kind === 'app' ? parsed.tab : 'dashboard';
         const safeTab = canUserAccessTab(user, requestedTab)
@@ -409,6 +445,14 @@ export default function App() {
 
   // Atualiza o título da aba do navegador conforme a rota ativa
   useEffect(() => {
+    if (legalPage === 'privacy') {
+      document.title = 'Política de Privacidade — ZapFlow AI';
+      return;
+    }
+    if (legalPage === 'terms') {
+      document.title = 'Termos de Serviço — ZapFlow AI';
+      return;
+    }
     if (!authChecked) return;
     if (user) {
       document.title = getTabTitle(activeTab, Boolean(user.isTeamAgent));
@@ -420,7 +464,19 @@ export default function App() {
     } else {
       document.title = 'ZapFlow AI — Automação Inteligente para WhatsApp';
     }
-  }, [authChecked, user, activeTab, publicView, authInitialMode]);
+  }, [authChecked, user, activeTab, publicView, authInitialMode, legalPage]);
+
+  // Páginas públicas de Política de Privacidade e Termos de Serviço (acessíveis logado ou deslogado)
+  if (legalPage) {
+    return (
+      <LegalPage
+        type={legalPage}
+        isAuthenticated={Boolean(user)}
+        onBack={closeLegalPage}
+        onSwitch={openLegalPage}
+      />
+    );
+  }
 
   if (!authChecked) {
     return (
@@ -440,6 +496,7 @@ export default function App() {
             navigateHistory(mode === 'register' ? '/cadastro' : '/login');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
+          onOpenLegal={openLegalPage}
         />
       );
     }
@@ -456,6 +513,7 @@ export default function App() {
           navigateHistory('/');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
+        onOpenLegal={openLegalPage}
       />
     );
   }

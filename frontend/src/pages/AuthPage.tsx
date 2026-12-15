@@ -37,12 +37,14 @@ interface Props {
   onAuthenticated: (user: AuthUser) => void;
   initialMode?: 'login' | 'register';
   onBackToLanding?: () => void;
+  onOpenLegal?: (page: 'privacy' | 'terms') => void;
 }
 
 export function AuthPage({
   onAuthenticated,
   initialMode = 'login',
   onBackToLanding,
+  onOpenLegal,
 }: Props) {
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [name, setName] = useState('');
@@ -300,6 +302,50 @@ export function AuthPage({
               Acesso protegido por sessão criptografada HttpOnly. Nenhum usuário enxerga o WhatsApp, conversas ou chave de IA de outra conta.
             </span>
           </div>
+
+          <p className="text-center text-[11px] text-slate-500">
+            Ao continuar, você concorda com nossos{' '}
+            <a
+              href="/termos"
+              onClick={(e) => {
+                if (
+                  onOpenLegal &&
+                  !e.metaKey &&
+                  !e.ctrlKey &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  e.button === 0
+                ) {
+                  e.preventDefault();
+                  onOpenLegal('terms');
+                }
+              }}
+              className="text-slate-300 underline hover:text-emerald-400"
+            >
+              Termos de Serviço
+            </a>{' '}
+            e{' '}
+            <a
+              href="/privacidade"
+              onClick={(e) => {
+                if (
+                  onOpenLegal &&
+                  !e.metaKey &&
+                  !e.ctrlKey &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  e.button === 0
+                ) {
+                  e.preventDefault();
+                  onOpenLegal('privacy');
+                }
+              }}
+              className="text-slate-300 underline hover:text-emerald-400"
+            >
+              Política de Privacidade
+            </a>
+            .
+          </p>
         </div>
 
         {/* Guia Teleguiado Informativo para Primeiro Acesso */}

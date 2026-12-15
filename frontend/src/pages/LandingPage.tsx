@@ -26,6 +26,7 @@ import { useState } from 'react';
 
 interface Props {
   onGoToAuth: (mode: 'login' | 'register') => void;
+  onOpenLegal?: (page: 'privacy' | 'terms') => void;
 }
 
 interface UseCaseScenario {
@@ -239,7 +240,7 @@ const FEATURES = [
   },
 ];
 
-export function LandingPage({ onGoToAuth }: Props) {
+export function LandingPage({ onGoToAuth, onOpenLegal }: Props) {
   const [activeCaseId, setActiveCaseId] = useState<string>(USE_CASES[0].id);
   const currentCase =
     USE_CASES.find((c) => c.id === activeCaseId) || USE_CASES[0];
@@ -846,13 +847,53 @@ export function LandingPage({ onGoToAuth }: Props) {
             <span className="font-semibold text-slate-300">ZapFlow AI</span>
             <span>• Automação de WhatsApp com IA (100% Gratuito)</span>
           </div>
-          <button
-            type="button"
-            onClick={() => onGoToAuth('login')}
-            className="font-semibold text-emerald-400 hover:text-emerald-300"
-          >
-            Acessar Painel →
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-4">
+            <a
+              href="/privacidade"
+              onClick={(e) => {
+                if (
+                  onOpenLegal &&
+                  !e.metaKey &&
+                  !e.ctrlKey &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  e.button === 0
+                ) {
+                  e.preventDefault();
+                  onOpenLegal('privacy');
+                }
+              }}
+              className="text-slate-400 transition hover:text-white hover:underline"
+            >
+              Política de Privacidade
+            </a>
+            <a
+              href="/termos"
+              onClick={(e) => {
+                if (
+                  onOpenLegal &&
+                  !e.metaKey &&
+                  !e.ctrlKey &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  e.button === 0
+                ) {
+                  e.preventDefault();
+                  onOpenLegal('terms');
+                }
+              }}
+              className="text-slate-400 transition hover:text-white hover:underline"
+            >
+              Termos de Serviço
+            </a>
+            <button
+              type="button"
+              onClick={() => onGoToAuth('login')}
+              className="font-semibold text-emerald-400 hover:text-emerald-300"
+            >
+              Acessar Painel →
+            </button>
+          </div>
         </div>
       </footer>
     </div>
