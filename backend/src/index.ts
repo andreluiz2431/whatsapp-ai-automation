@@ -30,6 +30,10 @@ import {
   resolveUserFromToken,
 } from './services/authService';
 import { campaignQueueManager } from './services/campaignQueue';
+import {
+  renderPrivacyPolicyHtml,
+  renderTermsOfServiceHtml,
+} from './services/legalPagesHtml';
 import { migrateLegacyDataForOwner } from './services/legacyMigration';
 import { whatsappManager } from './services/whatsappService';
 
@@ -153,12 +157,62 @@ async function bootstrap(): Promise<void> {
   app.use('/api/settings', requireAuth, rejectTeamAgent, settingsRouter);
   app.use('/api/training', requireAuth, rejectTeamAgent, requireModule('training'), trainingRouter);
 
+  // Páginas públicas legais renderizadas no servidor (SSR) para crawlers de verificação OAuth do Google
+  const googleSiteVerification = (
+    process.env.GOOGLE_SITE_VERIFICATION || ''
+  ).trim();
+  const googleSiteVerificationFile = (
+    process.env.GOOGLE_SITE_VERIFICATION_FILE || ''
+  ).trim();
+
+  if (googleSiteVerificationFile && /^google[a-zA-Z0-9_-]+\.html$/.test(googleSiteVerificationFile)) {
+    app.get(`/${googleSiteVerificationFile}`, (_req, res) => {
+      res
+        .type('text/html; charset=utf-8')
+        .send(`google-site-verification: ${googleSiteVerificationFile}`);
+    });
+  }
+
+  app.get(
+    ['/privacidade', '/privacy', '/privacy-policy', '/politica-de-privacidade'],
+    (_req, res) => {
+      res
+        .type('text/html; charset=utf-8')
+        .send(renderPrivacyPolicyHtml(googleSiteVerification || undefined));
+    }
+  );
+  app.get(
+    ['/termos', '/terms', '/terms-of-service', '/termos-de-servico', '/termos-de-uso'],
+    (_req, res) => {
+      res
+        .type('text/html; charset=utf-8')
+        .send(renderTermsOfServiceHtml(googleSiteVerification || undefined));
+    }
+  );
+
   // Serve o frontend compilado em produção (Railway single-service deploy)
   const frontendDist = path.resolve(__dirname, '../../frontend/dist');
   if (fs.existsSync(frontendDist)) {
-    app.use(express.static(frontendDist));
+    const indexHtmlPath = path.join(frontendDist, 'index.html');
+    let cachedIndexHtml: string | null = null;
+    if (fs.existsSync(indexHtmlPath)) {
+      cachedIndexHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
+      if (googleSiteVerification) {
+        const escaped = googleSiteVerification.replace(/"/g, '&quot;');
+        cachedIndexHtml = cachedIndexHtml.replace(
+          '</head>',
+          `    <meta name="google-site-verification" content="${escaped}" />\n  </head>`
+        );
+      }
+    }
+
+    app.use(express.static(frontendDist, { index: false }));
     app.get(/^(?!\/api|\/socket\.io).*/, (_req, res) => {
-      res.sendFile(path.join(frontendDist, 'index.html'));
+      if (cachedIndexHtml) {
+        res.type('text/html; charset=utf-8').send(cachedIndexHtml);
+        return;
+      }
+      res.sendFile(indexHtmlPath);
     });
   }
 
